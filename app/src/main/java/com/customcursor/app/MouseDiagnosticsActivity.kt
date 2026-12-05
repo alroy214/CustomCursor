@@ -68,7 +68,8 @@ class MouseDiagnosticsActivity : ComponentActivity() {
         movement.text = "Mouse movement: received ($foregroundEvents events)"
     }
 
-    internal fun diagnosticReport(): String = CursorDiagnostics.report(foregroundEvents, lastEvent, overlayVisible)
+    internal fun diagnosticReport(): String = "Version: ${packageManager.getPackageInfo(packageName, 0).versionName}\n" +
+        CursorDiagnostics.report(foregroundEvents, lastEvent, overlayVisible)
     private fun broadcast(action: String) { sendBroadcast(Intent(action).setPackage(packageName)) }
     override fun onStart() { super.onStart(); broadcast(CursorDiagnostics.ACTION_BEGIN) }
     override fun onStop() { broadcast(CursorDiagnostics.ACTION_END); super.onStop() }

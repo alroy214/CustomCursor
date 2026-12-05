@@ -10,8 +10,8 @@ android {
         applicationId = "com.customcursor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1-diagnostics"
+        versionCode = 4
+        versionName = "1.1.2-feedback"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

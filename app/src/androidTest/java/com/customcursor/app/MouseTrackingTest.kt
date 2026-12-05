@@ -54,6 +54,12 @@ class MouseTrackingTest {
                 activity.startForegroundService(android.content.Intent(activity, CursorOverlayService::class.java))
             }
             waitFor("Service should request mouse tracking") { CursorRuntime.status.value.startsWith("Cursor ready") }
+            val accessibility = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            val registered = accessibility.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .firstOrNull { it.resolveInfo.serviceInfo.packageName == context.packageName }
+            assertNotNull("The running service must be discoverable through the accessibility API", registered)
+            assertEquals(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC, registered!!.feedbackType)
+            assertEquals("Mouse capture must not enable touch exploration", 0, registered.flags and android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
             val pointerBeforeInjectedEvent = CursorRuntime.pointerPosition
             val oldHovers = probe.hovers
             val now = android.os.SystemClock.uptimeMillis()

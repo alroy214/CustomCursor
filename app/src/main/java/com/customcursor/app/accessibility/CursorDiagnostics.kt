@@ -20,7 +20,7 @@ internal object CursorDiagnostics {
     fun record(event: MotionEvent) { receivedEvents++; lastAccessibilityEvent = eventSummary(event) }
 
     fun report(foregroundEvents: Int, lastForegroundEvent: String, overlayVisible: String): String = buildString {
-        appendLine("CustomCursor 1.1.1 diagnostics")
+        appendLine("CustomCursor diagnostics")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Android: ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}; patch ${Build.VERSION.SECURITY_PATCH}")
         appendLine("Service connected: $connected")
