@@ -1,7 +1,7 @@
 name: Capture lifecycle emulator
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
     paths:
       - 'app/**'
       - 'scripts/run_mouse_test.py'
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35, 37]
+        api: ['35', '37.0']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -40,11 +40,12 @@ jobs:
           .test-venv/bin/pip install grpcio grpcio-tools
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: ${{ matrix.api }}
+          api-level: 35
+          system-image-api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -feature VirtioMouse -grpc-use-token
+          emulator-options: -grpc 8554 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -feature VirtioMouse -grpc-use-token
           script: |
             bash -c 'set -o pipefail; .test-venv/bin/python scripts/run_mouse_test.py --lifecycle 2>&1 | tee lifecycle-test.log; result=$?; adb logcat -d -s CaptureLifecycle:I > lifecycle-device.log; exit $result'
       - name: Upload lifecycle test evidence

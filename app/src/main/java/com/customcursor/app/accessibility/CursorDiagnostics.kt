@@ -8,6 +8,8 @@ internal object CursorDiagnostics {
     const val ACTION_BEGIN = "com.customcursor.app.BEGIN_MOUSE_CHECK"
     const val ACTION_END = "com.customcursor.app.END_MOUSE_CHECK"
     const val ACTION_TEST_OVERLAY = "com.customcursor.app.TEST_CURSOR_OVERLAY"
+    const val ACTION_ARM_LIFECYCLE = "com.customcursor.app.ARM_LIFECYCLE"
+    const val ACTION_STOP_LIFECYCLE = "com.customcursor.app.STOP_LIFECYCLE"
     @Volatile var connected = false
     @Volatile var requestedSources = 0
     @Volatile var sourcesBeforeCheck = -1
@@ -15,7 +17,7 @@ internal object CursorDiagnostics {
     @Volatile var lastAccessibilityEvent = "none"
 
     fun eventSummary(event: MotionEvent): String =
-        "source=0x${event.source.toString(16)} action=${event.actionMasked} device=${event.deviceId} x=${event.rawX} y=${event.rawY} tool=${event.getToolType(0)}"
+        "source=0x${event.source.toString(16)} flags=0x${event.flags.toString(16)} action=${event.actionMasked} device=${event.deviceId} name=${event.device?.name} x=${event.rawX} y=${event.rawY} tool=${event.getToolType(0)}"
 
     fun record(event: MotionEvent) { receivedEvents++; lastAccessibilityEvent = eventSummary(event) }
 
