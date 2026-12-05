@@ -4,6 +4,7 @@ Requires Python grpcio + grpcio-tools, built debug/test APKs, and an emulator
 started with -feature VirtioMouse -grpc-use-token. No Shizuku or root is used.
 """
 import argparse
+import atexit
 import importlib
 import getpass
 import os
@@ -21,6 +22,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL', 'emulator-5554'))
 parser.add_argument('--grpc-config', type=Path, help='Emulator pid_*.ini file; auto-detected on Windows')
 parser.add_argument('--lifecycle', action='store_true', help='Run ten hardware mouse capture/release cycles')
+parser.add_argument('--tablet-check', action='store_true', help='Exercise the tablet lifecycle button and cancellation')
+parser.add_argument('--watchdog-check', action='store_true', help='Verify service-side automatic capture release')
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 sdk = Path(os.environ.get('ANDROID_HOME', os.environ.get('ANDROID_SDK_ROOT', '')))
@@ -48,32 +51,51 @@ if ini is None:
     roots = [Path(tempfile.gettempdir()), Path('/tmp') / ('android-' + getpass.getuser()), Path.home() / 'Library/Caches/TemporaryItems']
     for name in ('XDG_RUNTIME_DIR', 'ANDROID_EMULATOR_HOME'):
         if os.environ.get(name): roots.append(Path(os.environ[name]))
+    if hasattr(os, 'getuid'):
+        roots.append(Path('/run/user') / str(os.getuid()))
     candidates = [p for root in roots for p in (root / 'avd/running').glob('pid_*.ini') if 'grpc.token=' in p.read_text()]
     candidates += [p for root in roots for p in root.glob('avd/running/pid_*_info.ini') if 'grpc.token=' in p.read_text()]
+    candidates = [p for p in candidates if dict(line.strip().split('=', 1) for line in p.read_text().splitlines() if '=' in line).get('port.serial') == args.serial.removeprefix('emulator-')]
     if not candidates:
         parser.error('Specify --grpc-config with the running emulator pid_*.ini path')
     ini = max(candidates, key=lambda path: path.stat().st_mtime)
 config = dict(line.strip().split('=', 1) for line in ini.read_text().splitlines() if '=' in line)
+if config.get('port.serial') != args.serial.removeprefix('emulator-'):
+    parser.error('The gRPC configuration belongs to a different emulator serial')
 channel = grpc.insecure_channel('localhost:' + config['grpc.port'])
+grpc.channel_ready_future(channel).result(timeout=15)
 client = rpc.EmulatorControllerStub(channel)
 metadata = [('authorization', 'Bearer ' + config['grpc.token'])]
 
 def mouse(dx, dy, buttons=0):
     # VirtioMouse interprets these as relative motion, not absolute coordinates.
-    client.sendMouse(messages.MouseEvent(x=dx, y=dy, buttons=buttons), metadata=metadata)
+    client.sendMouse(messages.MouseEvent(x=dx, y=dy, buttons=buttons), metadata=metadata, timeout=5)
     time.sleep(.2)
 
 log_path = scratch_path / 'instrumentation.log'
 with log_path.open('w') as output:
     process = subprocess.Popen(['adb', '-s', args.serial, 'shell', 'am', 'instrument', '-w', '-r',
                                 '-e', 'hardwareMouse', 'true', '-e', 'class',
-                                'com.customcursor.app.CaptureLifecycleTest' if args.lifecycle else 'com.customcursor.app.MouseTrackingTest',
+                                ('com.customcursor.app.TabletLifecycleControlTest#watchdogReleasesWithoutActivityCleanup' if args.watchdog_check else
+                                 'com.customcursor.app.TabletLifecycleControlTest#buttonCompletesAndReleasesOnCancelAndLeave' if args.tablet_check else
+                                 'com.customcursor.app.CaptureLifecycleTest' if args.lifecycle else 'com.customcursor.app.MouseTrackingTest'),
                                 'com.customcursor.app.test/androidx.test.runner.AndroidJUnitRunner'],
                                stdout=output, stderr=subprocess.STDOUT)
+    def stop_unfinished_test():
+        if process.poll() is None:
+            # A driver error must not leave instrumentation or capture running.
+            adb('shell', 'am', 'force-stop', 'com.customcursor.app', check=False)
+            process.terminate()
+            process.wait(timeout=10)
+    atexit.register(stop_unfinished_test)
     seen = set()
     deadline = time.time() + (650 if args.lifecycle else 160)
     while process.poll() is None and time.time() < deadline:
         phase = adb('shell', 'run-as', 'com.customcursor.app', 'cat', 'files/mouse-test-phase', check=False)
+        if phase == 'TABLET_RUN':
+            mouse(-2000, -3000)
+            mouse(150, 250)
+            mouse(20, 20)
         if phase and phase not in seen:
             seen.add(phase)
             print('Test phase:', phase, flush=True)
@@ -109,6 +131,9 @@ with log_path.open('w') as output:
 result = log_path.read_text()
 print(result)
 channel.close()
-if 'OK (1 test)' not in result:
+required_phases = {f'{phase}_{cycle}' for phase in ('CAPTURE', 'RELEASE') for cycle in range(1, 11)}
+if (process.returncode != 0 or 'OK (1 test)' not in result or
+        'INSTRUMENTATION_STATUS_CODE: -3' in result or
+        (args.lifecycle and not required_phases.issubset(seen))):
     sys.exit(1)
 scratch.cleanup()
