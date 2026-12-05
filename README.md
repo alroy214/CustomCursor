@@ -29,3 +29,8 @@ Samsung One UI compatibility still requires verification on a Samsung device.
 Version 1.1.1-diagnostics adds **Check USB mouse**. This temporarily pauses capture so the app can record the input source received by an ordinary foreground view. **Show test cursor** draws the saved cursor at screen center for three seconds independently of mouse input. The user can indicate whether it was visible and copy a report containing Android/device details, input device sources, system-acknowledged accessibility sources and separate event counts. Nothing is sent automatically.
 
 This diagnostic update investigates the Samsung USB case where settings are saved and the service reports ready but no custom cursor appears. It does not claim to fix that device-specific failure.
+
+
+## Multi-display preview (1.1.3)
+
+Routes overlays and synthesized gestures to the display identified by each mouse event. If display attribution or overlay creation fails, capture is disabled instead of falling back to the tablet. An idle cursor is hidden after three seconds; this is not exact native stylus switching. The original system cursor remains visible. This preview needs physical Samsung DeX validation; the display resolver test is not an end-to-end multi-display test.

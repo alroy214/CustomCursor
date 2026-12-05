@@ -2,6 +2,10 @@ package com.customcursor.app.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.content.*
 import android.graphics.*
+import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
@@ -21,10 +25,56 @@ class CursorAccessibilityService : AccessibilityService() {
     private var trackingFailed = false
     private var diagnosticMode = false
     private var overlayTest: Job? = null
-    private val gestures by lazy { MouseGestureController(this) {
-        if (cfg.isEnabled && !diagnosticMode) trackingFailed = true
+    private lateinit var displays: DisplayManager
+    private lateinit var resolver: MotionDisplayResolver
+    private data class DisplayOverlay(val wm: WindowManager, val view: CursorOverlayView, val context: Context)
+    private val overlays = mutableMapOf<Int, DisplayOverlay>()
+    private var activeDisplay: Int? = null
+    private var gestures: MouseGestureController? = null
+    private var hideJob: Job? = null
+    private var routingError: String? = null
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {
+            if (activeDisplay == displayId) failRouting("Display disconnected - tap Set Now to resume")
+            overlays.remove(displayId)?.let { runCatching { it.wm.removeViewImmediate(it.view) } }
+        }
+    }
+
+    private fun failRouting(message: String) {
+        routingError = message
+        trackingFailed = true
         updateTracking()
-    } }
+    }
+
+    private fun overlayFor(displayId: Int): DisplayOverlay? {
+        overlays[displayId]?.let { return it }
+        val display = displays.getDisplay(displayId) ?: return null
+        return runCatching {
+            // AccessibilityService supplies an accessibility overlay token for this display.
+            val context = if (displayId == Display.DEFAULT_DISPLAY) this else createDisplayContext(display)
+            val manager = context.getSystemService(WINDOW_SERVICE) as WindowManager
+            val view = CursorOverlayView(context, cfg)
+            val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
+            manager.addView(view, params)
+            DisplayOverlay(manager, view, context).also { overlays[displayId] = it }
+        }.getOrNull()
+    }
+
+    private fun hideAll() {
+        hideJob?.cancel()
+        overlays.values.forEach { it.view.hideCursor() }
+    }
+
+    private fun stopGestures() {
+        gestures?.stop()
+        gestures = null
+        activeDisplay = null
+    }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: Intent) {
             when (i.action) {
@@ -56,7 +106,8 @@ class CursorAccessibilityService : AccessibilityService() {
                     opacity=i.getFloatExtra(CursorOverlayService.EXTRA_OPACITY,cfg.opacity))
                 cfg = cfg.copy(isEnabled = true)
                 trackingFailed = false
-                overlay?.updateConfig(cfg)
+                routingError = null
+                overlays.values.forEach { it.view.updateConfig(cfg) }
                 updateTracking()
             }
         }
@@ -64,13 +115,11 @@ class CursorAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         CursorDiagnostics.connected = true
-        wm=getSystemService(WINDOW_SERVICE) as WindowManager
-        val v=CursorOverlayView(this,cfg)
-        val p=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT)
-        wm.addView(v,p); overlay=v
+        displays = getSystemService(DisplayManager::class.java)
+        resolver = MotionDisplayResolver(getSystemService(InputManager::class.java))
+        displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        overlay = overlayFor(Display.DEFAULT_DISPLAY)?.view
         val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
             addAction(CursorDiagnostics.ACTION_BEGIN)
             addAction(CursorDiagnostics.ACTION_END)
@@ -89,7 +138,7 @@ class CursorAccessibilityService : AccessibilityService() {
                     opacity = preferences[floatPreferencesKey("opacity")] ?: 1f,
                     isEnabled = preferences[booleanPreferencesKey("enabled")] ?: false
                 )
-                overlay?.updateConfig(cfg)
+                overlays.values.forEach { it.view.updateConfig(cfg) }
                 updateTracking()
             }
         }
@@ -104,10 +153,10 @@ class CursorAccessibilityService : AccessibilityService() {
         if (!diagnosticMode) CursorDiagnostics.requestedSources = sources
         info.setMotionEventSources(sources)
         serviceInfo = info
-        if (!cfg.isEnabled || trackingFailed || diagnosticMode) { overlay?.hideCursor(); gestures.stop() }
+        if (!cfg.isEnabled || trackingFailed || diagnosticMode) { hideAll(); stopGestures() }
         CursorRuntime.update(when {
             diagnosticMode -> "Mouse check running - capture paused"
-            trackingFailed -> "Cursor paused - another touch gesture interrupted it. Tap Set Now to resume"
+            trackingFailed -> routingError ?: "Cursor paused - another touch gesture interrupted it. Tap Set Now to resume"
             !cfg.isEnabled -> "Ready - tap Set Now"
             else -> "Cursor ready - move your mouse"
         })
@@ -115,20 +164,57 @@ class CursorAccessibilityService : AccessibilityService() {
     override fun onMotionEvent(event: MotionEvent) {
         CursorDiagnostics.record(event)
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !cfg.isEnabled || trackingFailed || diagnosticMode) return
-        overlay?.moveTo(event.rawX, event.rawY)
+        val displayId = resolver.resolve(event)
+        if (displayId == null || displays.getDisplay(displayId) == null) {
+            failRouting("Mouse display unknown - capture disabled. Tap Set Now to retry")
+            return
+        }
+        val target = overlayFor(displayId)
+        if (target == null) {
+            failRouting("Cannot attach cursor to display - capture disabled. Tap Set Now to retry")
+            return
+        }
+        if (activeDisplay != displayId) {
+            if (gestures?.inProgress == true) {
+                failRouting("Display changed during a gesture - capture disabled. Tap Set Now to resume")
+                return
+            }
+            hideAll()
+            stopGestures()
+            activeDisplay = displayId
+            gestures = MouseGestureController(this, displayId, target.context) {
+                if (cfg.isEnabled && !diagnosticMode) trackingFailed = true
+                updateTracking()
+            }
+        }
+        if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            target.view.hideCursor()
+        } else {
+            target.view.moveTo(event.rawX, event.rawY)
+        }
         CursorRuntime.pointerPosition = event.rawX to event.rawY
-        gestures.accept(event)
-        if (!trackingFailed) CursorRuntime.update("Cursor tracking")
+        gestures?.accept(event)
+        if (trackingFailed) return
+        hideJob?.cancel()
+        hideJob = scope.launch {
+            delay(3000)
+            if (gestures?.inProgress != true) target.view.hideCursor()
+        }
+        CursorRuntime.update("Cursor tracking")
     }
     override fun onAccessibilityEvent(e: AccessibilityEvent?){}
-    override fun onInterrupt(){overlay?.hideCursor()}
+    override fun onInterrupt(){hideAll()}
     override fun onDestroy(){
         CursorDiagnostics.connected = false
         if (Build.VERSION.SDK_INT >= 34) runCatching {
             serviceInfo?.let { it.setMotionEventSources(0); serviceInfo = it }
         }
         scope.cancel()
-        overlay?.let { runCatching { wm.removeView(it) } }; overlay=null
+        if (::displays.isInitialized) displays.unregisterDisplayListener(displayListener)
+        stopGestures()
+        overlays.values.forEach { runCatching { it.wm.removeViewImmediate(it.view) } }
+        overlays.clear(); overlay=null
         runCatching{unregisterReceiver(receiver)}
         CursorRuntime.update("Waiting for accessibility service")
         super.onDestroy()
