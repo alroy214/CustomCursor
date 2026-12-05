@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.customcursor.app.accessibility.CursorAccessibilityService
+import com.customcursor.app.accessibility.CursorRuntime
 import com.customcursor.app.model.CursorShape
 import com.customcursor.app.service.CursorOverlayService
 import com.customcursor.app.ui.components.ColorPickerDialog
@@ -39,6 +40,7 @@ import com.customcursor.app.viewmodel.CursorViewModel
 fun DashboardScreen(vm: CursorViewModel) {
     val config by vm.config.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    val cursorStatus by CursorRuntime.status.collectAsStateWithLifecycle()
     var serviceOn by remember(ctx) { mutableStateOf(isAccOn(ctx)) }
     LifecycleResumeEffect(ctx) {
         serviceOn = isAccOn(ctx)
@@ -105,7 +107,7 @@ fun DashboardScreen(vm: CursorViewModel) {
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = if (serviceOn) "Service: Active" else "Service: Off — Tap to enable",
+                        text = if (serviceOn) "Service: Active" else "Service: Off - Tap to enable",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.bodyMedium
@@ -223,6 +225,7 @@ fun DashboardScreen(vm: CursorViewModel) {
             }
 
             Button(
+                enabled = serviceOn && android.os.Build.VERSION.SDK_INT >= 34,
                 onClick = {
                     vm.applyAndPersist()
                     val serviceIntent = Intent(ctx, CursorOverlayService::class.java)
@@ -250,6 +253,11 @@ fun DashboardScreen(vm: CursorViewModel) {
                 )
             }
 
+            if (serviceOn) {
+                Text(cursorStatus, style = MaterialTheme.typography.bodyMedium)
+                Text("Accessibility mode: clicks and wheel movement use touch gestures. Right click uses a long press.", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { vm.stopCursor(); applied = false }) { Text("Stop cursor") }
+            }
             Spacer(Modifier.height(32.dp))
         }
     }

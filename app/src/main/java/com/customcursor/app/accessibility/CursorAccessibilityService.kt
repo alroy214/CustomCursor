@@ -8,11 +8,21 @@ import android.view.accessibility.AccessibilityEvent
 import com.customcursor.app.model.CursorConfig
 import com.customcursor.app.model.CursorShape
 import com.customcursor.app.service.CursorOverlayService
+import com.customcursor.app.viewmodel.dataStore
+import androidx.datastore.preferences.core.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import kotlin.math.*
 class CursorAccessibilityService : AccessibilityService() {
     private lateinit var wm: WindowManager
     private var overlay: CursorOverlayView? = null
     private var cfg = CursorConfig()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var trackingFailed = false
+    private val gestures by lazy { MouseGestureController(this) {
+        if (cfg.isEnabled) trackingFailed = true
+        updateTracking()
+    } }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: Intent) {
             if (i.action==CursorOverlayService.ACTION_UPDATE_CONFIG) {
@@ -23,7 +33,10 @@ class CursorAccessibilityService : AccessibilityService() {
                     borderColorArgb=i.getIntExtra(CursorOverlayService.EXTRA_BORDER_COLOR,cfg.borderColorArgb),
                     borderThicknessDp=i.getFloatExtra(CursorOverlayService.EXTRA_BORDER_THICK,cfg.borderThicknessDp),
                     opacity=i.getFloatExtra(CursorOverlayService.EXTRA_OPACITY,cfg.opacity))
+                cfg = cfg.copy(isEnabled = true)
+                trackingFailed = false
                 overlay?.updateConfig(cfg)
+                updateTracking()
             }
         }
     }
@@ -39,10 +52,56 @@ class CursorAccessibilityService : AccessibilityService() {
         val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG)
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU) registerReceiver(receiver,f,RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver,f)
+        scope.launch {
+            dataStore.data.collect { preferences ->
+                cfg = CursorConfig(
+                    shape = CursorShape.entries.find { it.name == preferences[stringPreferencesKey("shape")] } ?: CursorShape.ARROW,
+                    sizeDp = preferences[floatPreferencesKey("size")] ?: 32f,
+                    fillColorArgb = preferences[intPreferencesKey("fill_color")] ?: CursorConfig().fillColorArgb,
+                    borderColorArgb = preferences[intPreferencesKey("border_color")] ?: CursorConfig().borderColorArgb,
+                    borderThicknessDp = preferences[floatPreferencesKey("border_thickness")] ?: 2f,
+                    opacity = preferences[floatPreferencesKey("opacity")] ?: 1f,
+                    isEnabled = preferences[booleanPreferencesKey("enabled")] ?: false
+                )
+                overlay?.updateConfig(cfg)
+                updateTracking()
+            }
+        }
+    }
+    private fun updateTracking() {
+        if (Build.VERSION.SDK_INT < 34) {
+            CursorRuntime.update("Mouse tracking requires Android 14 or newer")
+            return
+        }
+        val info = serviceInfo ?: return
+        info.setMotionEventSources(if (cfg.isEnabled && !trackingFailed) InputDevice.SOURCE_MOUSE else 0)
+        serviceInfo = info
+        if (!cfg.isEnabled || trackingFailed) { overlay?.hideCursor(); gestures.stop() }
+        CursorRuntime.update(when {
+            trackingFailed -> "Cursor paused - another touch gesture interrupted it. Tap Set Now to resume"
+            !cfg.isEnabled -> "Ready - tap Set Now"
+            else -> "Cursor ready - move your mouse"
+        })
+    }
+    override fun onMotionEvent(event: MotionEvent) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !cfg.isEnabled || trackingFailed) return
+        overlay?.moveTo(event.rawX, event.rawY)
+        CursorRuntime.pointerPosition = event.rawX to event.rawY
+        gestures.accept(event)
+        if (!trackingFailed) CursorRuntime.update("Cursor tracking")
     }
     override fun onAccessibilityEvent(e: AccessibilityEvent?){}
-    override fun onInterrupt(){overlay?.let{runCatching{wm.removeView(it)}};overlay=null}
-    override fun onDestroy(){onInterrupt();runCatching{unregisterReceiver(receiver)};super.onDestroy()}
+    override fun onInterrupt(){overlay?.hideCursor()}
+    override fun onDestroy(){
+        if (Build.VERSION.SDK_INT >= 34) runCatching {
+            serviceInfo?.let { it.setMotionEventSources(0); serviceInfo = it }
+        }
+        scope.cancel()
+        overlay?.let { runCatching { wm.removeView(it) } }; overlay=null
+        runCatching{unregisterReceiver(receiver)}
+        CursorRuntime.update("Waiting for accessibility service")
+        super.onDestroy()
+    }
 }
 class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx) {
     private var cx=-999f; private var cy=-999f
@@ -51,10 +110,14 @@ class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx)
     init{apply()}
     fun updateConfig(c: CursorConfig){cfg=c;apply();invalidate()}
     private fun apply(){fp.color=cfg.fillColorArgb;fp.alpha=(cfg.opacity*255).toInt();bp.color=cfg.borderColorArgb;bp.strokeWidth=cfg.borderThicknessDp*resources.displayMetrics.density}
-    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
-        if(e.source and InputDevice.SOURCE_MOUSE!=0){cx=e.x;cy=e.y;invalidate();return true}
-        return super.onGenericMotionEvent(e)
+    fun moveTo(screenX: Float, screenY: Float) {
+        if (!screenX.isFinite() || !screenY.isFinite()) return
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        cx = screenX - location[0]; cy = screenY - location[1]
+        invalidate()
     }
+    fun hideCursor(){cx=-999f;cy=-999f;invalidate()}
     override fun onDraw(canvas: Canvas) {
         if(cx<0) return
         val s=cfg.sizeDp*resources.displayMetrics.density

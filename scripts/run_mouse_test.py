@@ -1,0 +1,103 @@
+"""Drive MouseTrackingTest with a real emulator input device.
+
+Requires Python grpcio + grpcio-tools, built debug/test APKs, and an emulator
+started with -feature VirtioMouse -grpc-use-token. No Shizuku or root is used.
+"""
+import argparse
+import importlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+import grpc
+import grpc_tools
+from grpc_tools import protoc
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL', 'emulator-5554'))
+parser.add_argument('--grpc-config', type=Path, help='Emulator pid_*.ini file; auto-detected on Windows')
+args = parser.parse_args()
+repo = Path(__file__).resolve().parents[1]
+sdk = Path(os.environ.get('ANDROID_HOME', os.environ.get('ANDROID_SDK_ROOT', '')))
+proto = sdk / 'emulator/lib/emulator_controller.proto'
+if not proto.is_file():
+    parser.error('Set ANDROID_HOME to the Android SDK containing emulator/lib/emulator_controller.proto')
+
+scratch = tempfile.TemporaryDirectory(prefix='customcursor-mouse-test-')
+scratch_path = Path(scratch.name)
+if protoc.main(['protoc', '-I' + str(proto.parent), '-I' + str(Path(grpc_tools.__file__).parent / '_proto'),
+                '--python_out=' + str(scratch_path), '--grpc_python_out=' + str(scratch_path), str(proto)]) != 0:
+    raise RuntimeError('Could not generate emulator RPC bindings')
+sys.path.insert(0, str(scratch_path))
+messages = importlib.import_module('emulator_controller_pb2')
+rpc = importlib.import_module('emulator_controller_pb2_grpc')
+
+def adb(*arguments, check=True):
+    return subprocess.run(['adb', '-s', args.serial, *arguments], capture_output=True, text=True, check=check).stdout.strip()
+
+adb('install', '-r', str(repo / 'app/build/outputs/apk/debug/app-debug.apk'))
+adb('install', '-r', str(repo / 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'))
+adb('shell', 'run-as', 'com.customcursor.app', 'rm', '-f', 'files/mouse-test-phase', check=False)
+ini = args.grpc_config
+if ini is None:
+    candidates = list((Path(tempfile.gettempdir()) / 'avd/running').glob('pid_*.ini'))
+    if not candidates:
+        parser.error('Specify --grpc-config with the running emulator pid_*.ini path')
+    ini = max(candidates, key=lambda path: path.stat().st_mtime)
+config = dict(line.strip().split('=', 1) for line in ini.read_text().splitlines() if '=' in line)
+channel = grpc.insecure_channel('localhost:' + config['grpc.port'])
+client = rpc.EmulatorControllerStub(channel)
+metadata = [('authorization', 'Bearer ' + config['grpc.token'])]
+
+def mouse(dx, dy, buttons=0):
+    # VirtioMouse interprets these as relative motion, not absolute coordinates.
+    client.sendMouse(messages.MouseEvent(x=dx, y=dy, buttons=buttons), metadata=metadata)
+    time.sleep(.2)
+
+log_path = scratch_path / 'instrumentation.log'
+with log_path.open('w') as output:
+    process = subprocess.Popen(['adb', '-s', args.serial, 'shell', 'am', 'instrument', '-w', '-r',
+                                '-e', 'hardwareMouse', 'true', '-e', 'class',
+                                'com.customcursor.app.MouseTrackingTest',
+                                'com.customcursor.app.test/androidx.test.runner.AndroidJUnitRunner'],
+                               stdout=output, stderr=subprocess.STDOUT)
+    seen = set()
+    deadline = time.time() + 160
+    while process.poll() is None and time.time() < deadline:
+        phase = adb('shell', 'run-as', 'com.customcursor.app', 'cat', 'files/mouse-test-phase', check=False)
+        if phase and phase not in seen:
+            seen.add(phase)
+            print('Test phase:', phase, flush=True)
+            if phase == 'MOVE':
+                mouse(-2000, -3000)
+                mouse(100, 200)
+            elif phase == 'CLICK':
+                mouse(0, 0, 1); mouse(0, 0, 0)
+            elif phase == 'DRAG':
+                mouse(0, 0, 1); mouse(20, 40, 1)
+                mouse(20, 40, 1); mouse(0, 0, 0)
+            elif phase == 'SCROLL':
+                client.injectWheel(iter([messages.WheelEvent(dy=-120)]), metadata=metadata)
+            elif phase == 'HSCROLL':
+                client.injectWheel(iter([messages.WheelEvent(dx=120)]), metadata=metadata)
+            elif phase == 'RIGHT':
+                mouse(0, 0, 2); mouse(0, 0, 0)
+            elif phase == 'CANCEL_DRAG':
+                mouse(0, 0, 1); mouse(20, 40, 1)
+            elif phase == 'STOP':
+                time.sleep(.4)
+                mouse(0, 0, 0); mouse(0, 0, 1); mouse(0, 0, 0)
+        time.sleep(.15)
+    if process.poll() is None:
+        process.terminate()
+        raise RuntimeError('Mouse test exceeded its deadline')
+
+result = log_path.read_text()
+print(result)
+channel.close()
+if 'OK (1 test)' not in result:
+    sys.exit(1)
+scratch.cleanup()
