@@ -259,6 +259,20 @@ fun DashboardScreen(vm: CursorViewModel) {
                 Text("Accessibility mode: clicks and wheel movement use touch gestures. Right click uses a long press.", style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = { vm.stopCursor(); applied = false }) { Text("Stop cursor") }
                 OutlinedButton(onClick = { ctx.startActivity(Intent(ctx, MouseDiagnosticsActivity::class.java)) }) { Text("Check USB mouse") }
+                SectionCard("Multi Control trace") {
+                    Text("Start trace, reproduce one PC round trip, then copy the trace here. Copy does not pause capture.")
+                    OutlinedButton(onClick = {
+                        com.customcursor.app.accessibility.HandoffTrace.clear()
+                        com.customcursor.app.accessibility.HandoffTrace.devices(ctx, "start")
+                        com.customcursor.app.accessibility.HandoffTrace.log(com.customcursor.app.accessibility.HandoffTrace.state(ctx))
+                    }) { Text("Start fresh trace") }
+                    OutlinedButton(onClick = {
+                        val trace = com.customcursor.app.accessibility.HandoffTrace.report(ctx)
+                        ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("CustomCursor trace", trace))
+                        android.widget.Toast.makeText(ctx, "Trace copied", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy handoff trace") }
+                }
             }
             Spacer(Modifier.height(32.dp))
         }

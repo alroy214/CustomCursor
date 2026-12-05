@@ -43,10 +43,69 @@ class CursorAccessibilityService : AccessibilityService() {
     private var parkingAllowed = true
     private var lastMove: Triple<Int, Float, Float>? = null
     private var captureEpoch = 0L
+    private lateinit var inputManager: InputManager
+    private var reportJob: Job? = null
+    private var invalidRouteJob: Job? = null
+    private var deviceRecovery: Job? = null
+    private var lastDeviceId: Int? = null
+    private var lastDrawEpoch = -1L
+    private var maskChangedAt = 0L
+    private val knownMice = mutableSetOf<Int>()
+    private val deviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) = deviceChanged("ADDED", id)
+        override fun onInputDeviceRemoved(id: Int) = deviceChanged("REMOVED", id)
+        override fun onInputDeviceChanged(id: Int) = deviceChanged("CHANGED", id)
+    }
+    private fun deviceChanged(kind: String, id: Int) {
+        val mouseBefore = id in knownMice
+        val device = inputManager.getInputDevice(id)
+        val mouseNow = device?.supportsSource(InputDevice.SOURCE_MOUSE) == true
+        if (mouseNow) knownMice.add(id) else knownMice.remove(id)
+        HandoffTrace.log("DEVICE $kind id=$id mouseBefore=$mouseBefore mouseNow=$mouseNow name=${device?.name} epoch=$captureEpoch")
+        HandoffTrace.devices(this, kind)
+        if ((!mouseBefore && !mouseNow) || !wantsCapture() || gestures?.inProgress == true) return
+        deviceRecovery?.cancel()
+        deviceRecovery = scope.launch {
+            delay(180)
+            if (wantsCapture() && gestures?.inProgress != true) rearmCapture("device $kind $id")
+        }
+    }
+    private fun rearmCapture(reason: String) {
+        HandoffTrace.log("REARM $reason epoch=$captureEpoch")
+        if (!wantsCapture() || gestures?.inProgress == true) return
+        captureJob?.cancel()
+        captureJob = null
+        hideAll()
+        stopGestures()
+        resetEvidence()
+        val mask = if (parkingAllowed) parkedMask else 0
+        if (!applyCaptureSources(mask)) { failRouting("Cannot release for recovery"); return }
+        updateTracking()
+    }
+    private fun transientRoute(event: MotionEvent, reason: String) {
+        HandoffTrace.log("INVALID_ROUTE $reason action=${event.actionMasked} device=${event.deviceId}")
+        if (event.buttonState != 0 || gestures?.inProgress == true ||
+            event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            failRouting(reason)
+            return
+        }
+        hideAll()
+        stopGestures()
+        if (invalidRouteJob == null) invalidRouteJob = scope.launch {
+            delay(500)
+            invalidRouteJob = null
+            if (wantsCapture()) failRouting("Unresolved display after transient event")
+        }
+    }
 
     private fun resetEvidence() {
         captureEpoch++
         lastMove = null
+        lastDeviceId = null
+        invalidRouteJob?.cancel()
+        invalidRouteJob = null
+        HandoffTrace.log("RESET epoch=$captureEpoch")
         CursorRuntime.pointerPosition = null
     }
 
@@ -72,8 +131,11 @@ class CursorAccessibilityService : AccessibilityService() {
         return runCatching {
             val info = serviceInfo ?: return false
             if (appliedSources != sources || info.motionEventSources != sources) {
+                HandoffTrace.log("MASK $appliedSources -> $sources epoch=$captureEpoch actualBefore=${info.motionEventSources}")
+                maskChangedAt = android.os.SystemClock.uptimeMillis()
                 info.setMotionEventSources(sources)
                 serviceInfo = info
+                HandoffTrace.log("MASK returned ${serviceInfo?.motionEventSources}")
             }
             appliedSources = sources
             CursorDiagnostics.appliedMask = sources
@@ -90,6 +152,7 @@ class CursorAccessibilityService : AccessibilityService() {
     }
 
     private fun failRouting(message: String) {
+        HandoffTrace.log("FAIL $message activeDisplay=$activeDisplay last=${CursorDiagnostics.lastAccessibilityEvent}")
         routingError = message
         trackingFailed = true
         updateTracking()
@@ -106,6 +169,10 @@ class CursorAccessibilityService : AccessibilityService() {
                 if (epoch == captureEpoch && wantsCapture() &&
                     appliedSources == InputDevice.SOURCE_MOUSE) {
                     CursorDiagnostics.drawnMoves++
+                    if (lastDrawEpoch != epoch) {
+                        lastDrawEpoch = epoch
+                        HandoffTrace.log("FIRST_DRAW epoch=$epoch display=$displayId")
+                    }
                     CursorRuntime.update("Cursor tracking")
                 }
             }
@@ -130,6 +197,7 @@ class CursorAccessibilityService : AccessibilityService() {
     }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: Intent) {
+            HandoffTrace.log("ACTION ${i.action} mask=$appliedSources enabled=${cfg.isEnabled}")
             when (i.action) {
                 CursorDiagnostics.ACTION_ARM_LIFECYCLE -> {
                     diagnosticMode = false
@@ -184,7 +252,19 @@ class CursorAccessibilityService : AccessibilityService() {
         resetEvidence()
         CursorDiagnostics.connected = true
         displays = getSystemService(DisplayManager::class.java)
-        resolver = MotionDisplayResolver(getSystemService(InputManager::class.java))
+        inputManager = getSystemService(InputManager::class.java)
+        resolver = MotionDisplayResolver(inputManager)
+        knownMice.clear()
+        knownMice.addAll(inputManager.inputDeviceIds.filter { inputManager.getInputDevice(it)?.supportsSource(InputDevice.SOURCE_MOUSE) == true })
+        inputManager.registerInputDeviceListener(deviceListener, Handler(Looper.getMainLooper()))
+        HandoffTrace.log("ACCESSIBILITY_CONNECTED")
+        HandoffTrace.devices(this, "connected")
+        reportJob = scope.launch {
+            while (isActive) {
+                delay(4000)
+                HandoffTrace.log("STATE epoch=$captureEpoch ${HandoffTrace.state(this@CursorAccessibilityService)}")
+            }
+        }
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         overlay = overlayFor(Display.DEFAULT_DISPLAY)?.view
@@ -199,6 +279,7 @@ class CursorAccessibilityService : AccessibilityService() {
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver,f)
         scope.launch {
             dataStore.data.collect { preferences ->
+                HandoffTrace.log("PREF enabled=${preferences[booleanPreferencesKey("enabled")]}")
                 cfg = CursorConfig(
                     shape = CursorShape.entries.find { it.name == preferences[stringPreferencesKey("shape")] } ?: CursorShape.ARROW,
                     sizeDp = preferences[floatPreferencesKey("size")] ?: 32f,
@@ -223,6 +304,8 @@ class CursorAccessibilityService : AccessibilityService() {
         if (!wanted) {
             captureJob?.cancel()
             captureJob = null
+            deviceRecovery?.cancel()
+            deviceRecovery = null
             val mask = if (hasCaptured && parkingAllowed && !trackingFailed) parkedMask else 0
             var released = applyCaptureSources(mask)
             if (!released && mask != 0) {
@@ -241,6 +324,10 @@ class CursorAccessibilityService : AccessibilityService() {
             return
         }
         if (appliedSources == InputDevice.SOURCE_MOUSE) {
+            if (retry && lastMove == null && android.os.SystemClock.uptimeMillis() - maskChangedAt > 1200) {
+                rearmCapture("explicit retry without movement")
+                return
+            }
             if (lastMove == null) CursorRuntime.update("Cursor ready - move your mouse (not yet verified)")
             return
         }
@@ -262,7 +349,12 @@ class CursorAccessibilityService : AccessibilityService() {
     }
     override fun onMotionEvent(event: MotionEvent) {
         CursorDiagnostics.record(event)
+        HandoffTrace.sample("RAW", event, "epoch=$captureEpoch mask=$appliedSources")
         if (appliedSources == parkedMask) {
+            if (event.eventTime <= maskChangedAt) {
+                HandoffTrace.sample("STALE_PARK_EVENT", event)
+                return
+            }
             parkingAllowed = false
             failRouting("Unexpected motion in parked state - hard release used")
             return
@@ -270,10 +362,21 @@ class CursorAccessibilityService : AccessibilityService() {
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !wantsCapture() ||
             appliedSources != InputDevice.SOURCE_MOUSE) return
         val displayId = resolver.resolve(event)
+        HandoffTrace.sample("ROUTED", event, "display=$displayId epoch=$captureEpoch")
         if (displayId == null || displays.getDisplay(displayId) == null) {
-            failRouting("Mouse display unknown - capture disabled. Tap Set Now to retry")
+            transientRoute(event, "Mouse display unknown: $displayId")
             return
         }
+        invalidRouteJob?.cancel()
+        invalidRouteJob = null
+        if (lastDeviceId != null && lastDeviceId != event.deviceId) {
+            HandoffTrace.log("EVENT_DEVICE_SWITCH $lastDeviceId -> ${event.deviceId}")
+            if (gestures?.inProgress == true) { failRouting("Device changed during gesture"); return }
+            hideAll()
+            stopGestures()
+            resetEvidence()
+        }
+        lastDeviceId = event.deviceId
         val target = overlayFor(displayId)
         if (target == null) {
             failRouting("Cannot attach cursor to display - capture disabled. Tap Set Now to retry")
@@ -316,9 +419,12 @@ class CursorAccessibilityService : AccessibilityService() {
         // Tracking is confirmed only when a fresh movement has drawn.
     }
     override fun onAccessibilityEvent(e: AccessibilityEvent?){}
-    override fun onInterrupt(){hideAll()}
+    override fun onInterrupt(){HandoffTrace.log("INTERRUPT");hideAll()}
     override fun onDestroy(){
+        HandoffTrace.log("DESTROY epoch=$captureEpoch mask=$appliedSources")
         CursorDiagnostics.connected = false
+        if (::inputManager.isInitialized) inputManager.unregisterInputDeviceListener(deviceListener)
+        reportJob?.cancel()
         captureJob?.cancel()
         captureJob = null
         if (Build.VERSION.SDK_INT >= 34) runCatching {
