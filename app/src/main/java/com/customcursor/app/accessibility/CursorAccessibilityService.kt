@@ -36,6 +36,19 @@ class CursorAccessibilityService : AccessibilityService() {
     private var captureJob: Job? = null
     private var appliedSources: Int? = null
     private var lifecycleWatchdog: Job? = null
+    // Experimental: retain the generic motion feature without selecting a
+    // concrete device source. AOSP excludes source-class bits when matching.
+    private val parkedMask = InputDevice.SOURCE_CLASS_BUTTON
+    private var hasCaptured = false
+    private var parkingAllowed = true
+    private var lastMove: Triple<Int, Float, Float>? = null
+    private var captureEpoch = 0L
+
+    private fun resetEvidence() {
+        captureEpoch++
+        lastMove = null
+        CursorRuntime.pointerPosition = null
+    }
 
     private fun stopLifecycleCheck() {
         lifecycleWatchdog?.cancel()
@@ -56,14 +69,14 @@ class CursorAccessibilityService : AccessibilityService() {
 
     @android.annotation.TargetApi(34)
     private fun applyCaptureSources(sources: Int): Boolean {
-        if (appliedSources == sources) return true
         return runCatching {
             val info = serviceInfo ?: return false
-            if (info.motionEventSources != sources) {
+            if (appliedSources != sources || info.motionEventSources != sources) {
                 info.setMotionEventSources(sources)
                 serviceInfo = info
             }
             appliedSources = sources
+            CursorDiagnostics.appliedMask = sources
             true
         }.getOrDefault(false)
     }
@@ -89,7 +102,13 @@ class CursorAccessibilityService : AccessibilityService() {
             // AccessibilityService supplies an accessibility overlay token for this display.
             val context = if (displayId == Display.DEFAULT_DISPLAY) this else createDisplayContext(display)
             val manager = context.getSystemService(WINDOW_SERVICE) as WindowManager
-            val view = CursorOverlayView(context, cfg)
+            val view = CursorOverlayView(context, cfg) { epoch ->
+                if (epoch == captureEpoch && wantsCapture() &&
+                    appliedSources == InputDevice.SOURCE_MOUSE) {
+                    CursorDiagnostics.drawnMoves++
+                    CursorRuntime.update("Cursor tracking")
+                }
+            }
             val params = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -160,6 +179,9 @@ class CursorAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         appliedSources = null
+        hasCaptured = false
+        parkingAllowed = true
+        resetEvidence()
         CursorDiagnostics.connected = true
         displays = getSystemService(DisplayManager::class.java)
         resolver = MotionDisplayResolver(getSystemService(InputManager::class.java))
@@ -197,11 +219,17 @@ class CursorAccessibilityService : AccessibilityService() {
             return
         }
         val wanted = wantsCapture()
-        if (!diagnosticMode) CursorDiagnostics.requestedSources = if (wanted) InputDevice.SOURCE_MOUSE else 0
+        CursorDiagnostics.requestedSources = if (wanted) InputDevice.SOURCE_MOUSE else 0
         if (!wanted) {
             captureJob?.cancel()
             captureJob = null
-            val released = applyCaptureSources(0)
+            val mask = if (hasCaptured && parkingAllowed && !trackingFailed) parkedMask else 0
+            var released = applyCaptureSources(mask)
+            if (!released && mask != 0) {
+                parkingAllowed = false
+                released = applyCaptureSources(0)
+            }
+            resetEvidence()
             hideAll()
             stopGestures()
             CursorRuntime.update(when {
@@ -212,19 +240,8 @@ class CursorAccessibilityService : AccessibilityService() {
             })
             return
         }
-        // Apply and DataStore can both notify us. Do not reset a working input
-        // filter just because appearance settings changed. Explicit retry when
-        // no mouse event has arrived is allowed to cycle the source once.
-        if (retry && appliedSources == InputDevice.SOURCE_MOUSE && activeDisplay == null && captureJob == null) {
-            if (!applyCaptureSources(0)) {
-                failRouting("Cannot reset mouse capture - disable CustomCursor in Accessibility settings")
-                return
-            }
-            hideAll()
-            stopGestures()
-        }
         if (appliedSources == InputDevice.SOURCE_MOUSE) {
-            if (activeDisplay == null) CursorRuntime.update("Cursor ready - move your mouse")
+            if (lastMove == null) CursorRuntime.update("Cursor ready - move your mouse (not yet verified)")
             return
         }
         if (captureJob != null) return
@@ -234,15 +251,22 @@ class CursorAccessibilityService : AccessibilityService() {
             delay(350)
             captureJob = null
             if (!wantsCapture()) return@launch
+            resetEvidence()
             if (!applyCaptureSources(InputDevice.SOURCE_MOUSE)) {
                 failRouting("Cannot register mouse capture - tap Set Now to retry")
                 return@launch
             }
-            CursorRuntime.update("Cursor ready - move your mouse")
+            hasCaptured = true
+            CursorRuntime.update("Cursor ready - move your mouse (not yet verified)")
         }
     }
     override fun onMotionEvent(event: MotionEvent) {
         CursorDiagnostics.record(event)
+        if (appliedSources == parkedMask) {
+            parkingAllowed = false
+            failRouting("Unexpected motion in parked state - hard release used")
+            return
+        }
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !wantsCapture() ||
             appliedSources != InputDevice.SOURCE_MOUSE) return
         val displayId = resolver.resolve(event)
@@ -272,9 +296,16 @@ class CursorAccessibilityService : AccessibilityService() {
             event.actionMasked == MotionEvent.ACTION_CANCEL) {
             target.view.hideCursor()
         } else {
-            target.view.moveTo(event.rawX, event.rawY)
+            val position = Triple(displayId, event.rawX, event.rawY)
+            val movement = event.actionMasked == MotionEvent.ACTION_HOVER_MOVE ||
+                event.actionMasked == MotionEvent.ACTION_MOVE
+            if (movement && event.rawX.isFinite() && event.rawY.isFinite() && position != lastMove) {
+                lastMove = position
+                CursorDiagnostics.acceptedMoves++
+                target.view.moveTo(event.rawX, event.rawY, captureEpoch)
+                CursorRuntime.pointerPosition = event.rawX to event.rawY
+            } else target.view.moveTo(event.rawX, event.rawY)
         }
-        CursorRuntime.pointerPosition = event.rawX to event.rawY
         gestures?.accept(event)
         if (trackingFailed) return
         hideJob?.cancel()
@@ -282,7 +313,7 @@ class CursorAccessibilityService : AccessibilityService() {
             delay(3000)
             if (gestures?.inProgress != true) target.view.hideCursor()
         }
-        CursorRuntime.update("Cursor tracking")
+        // Tracking is confirmed only when a fresh movement has drawn.
     }
     override fun onAccessibilityEvent(e: AccessibilityEvent?){}
     override fun onInterrupt(){hideAll()}
@@ -303,23 +334,27 @@ class CursorAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 }
-class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx) {
+class CursorOverlayView(ctx: Context, private var cfg: CursorConfig,
+    private val onMovementDrawn: (Long) -> Unit = {}
+) : View(ctx) {
     private var cx=0f; private var cy=0f
     private var cursorVisible = false
+    private var pendingEpoch: Long? = null
     private val fp=Paint(Paint.ANTI_ALIAS_FLAG)
     private val bp=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE}
     init{apply()}
     fun updateConfig(c: CursorConfig){cfg=c;apply();invalidate()}
     private fun apply(){fp.color=cfg.fillColorArgb;fp.alpha=(cfg.opacity*255).toInt();bp.color=cfg.borderColorArgb;bp.strokeWidth=cfg.borderThicknessDp*resources.displayMetrics.density}
-    fun moveTo(screenX: Float, screenY: Float) {
+    fun moveTo(screenX: Float, screenY: Float, epoch: Long? = null) {
         if (!screenX.isFinite() || !screenY.isFinite()) return
         val location = IntArray(2)
         getLocationOnScreen(location)
         cx = screenX - location[0]; cy = screenY - location[1]
         cursorVisible = true
+        if (epoch != null) pendingEpoch = epoch
         invalidate()
     }
-    fun hideCursor(){cursorVisible=false;invalidate()}
+    fun hideCursor(){cursorVisible=false;pendingEpoch=null;invalidate()}
     override fun onDraw(canvas: Canvas) {
         if(!cursorVisible) return
         val s=cfg.sizeDp*resources.displayMetrics.density
@@ -334,5 +369,9 @@ class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx)
             CursorShape.HAND->{val p=Path().apply{moveTo(cx+s*.3f,cy+s*.4f);lineTo(cx+s*.3f,cy+s*.85f);lineTo(cx+s*.7f,cy+s*.85f);lineTo(cx+s*.7f,cy+s*.25f);lineTo(cx+s*.62f,cy+s*.25f);lineTo(cx+s*.62f,cy+s*.15f);lineTo(cx+s*.52f,cy+s*.15f);lineTo(cx+s*.52f,cy+s*.1f);lineTo(cx+s*.42f,cy+s*.1f);lineTo(cx+s*.42f,cy+s*.15f);lineTo(cx+s*.38f,cy+s*.15f);lineTo(cx+s*.38f,cy+s*.25f);lineTo(cx+s*.3f,cy+s*.25f);close()};canvas.drawPath(p,fp);canvas.drawPath(p,bp)}
         }
         canvas.restore()
+        if (isAttachedToWindow && isShown && cx >= 0 && cy >= 0 && cx < width && cy < height) {
+            pendingEpoch?.let(onMovementDrawn)
+            pendingEpoch = null
+        }
     }
 }

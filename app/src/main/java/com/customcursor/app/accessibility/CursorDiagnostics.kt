@@ -13,6 +13,9 @@ internal object CursorDiagnostics {
     @Volatile var connected = false
     @Volatile var requestedSources = 0
     @Volatile var sourcesBeforeCheck = -1
+    @Volatile var appliedMask = 0
+    @Volatile var acceptedMoves = 0L
+    @Volatile var drawnMoves = 0L
     @Volatile var receivedEvents = 0
     @Volatile var lastAccessibilityEvent = "none"
 
@@ -29,6 +32,7 @@ internal object CursorDiagnostics {
         appendLine("Status: ${CursorRuntime.status.value}")
         appendLine("Requested mouse sources: 0x${requestedSources.toString(16)}")
         appendLine("System sources before check: 0x${sourcesBeforeCheck.toString(16)}")
+        appendLine("Applied mask: $appliedMask; accepted distinct moves: $acceptedMoves; drawn moves: $drawnMoves")
         appendLine("Accessibility motion events: $receivedEvents")
         appendLine("Last accessibility event: $lastAccessibilityEvent")
         appendLine("Foreground input events: $foregroundEvents")
