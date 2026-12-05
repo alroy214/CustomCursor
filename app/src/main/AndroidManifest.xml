@@ -28,6 +28,7 @@
         <service android:name=".service.CursorOverlayService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the user-enabled mouse cursor overlay active while other apps are open" />
         </service>
+        <activity android:name=".MouseDiagnosticsActivity" android:exported="false" />
         <receiver android:name=".service.BootReceiver" android:exported="true">
             <intent-filter android:priority="999">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

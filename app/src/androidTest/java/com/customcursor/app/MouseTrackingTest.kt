@@ -54,6 +54,16 @@ class MouseTrackingTest {
                 activity.startForegroundService(android.content.Intent(activity, CursorOverlayService::class.java))
             }
             waitFor("Service should request mouse tracking") { CursorRuntime.status.value.startsWith("Cursor ready") }
+            val pointerBeforeInjectedEvent = CursorRuntime.pointerPosition
+            val oldHovers = probe.hovers
+            val now = android.os.SystemClock.uptimeMillis()
+            val injectedMouse = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, 500f, 800f, 0).apply {
+                source = InputDevice.SOURCE_MOUSE
+            }
+            assertTrue("Injected mouse event should reach input dispatch", automation.injectInputEvent(injectedMouse, true))
+            injectedMouse.recycle()
+            waitFor("Injected mouse must reach the underlying view") { probe.hovers > oldHovers }
+            assertEquals("Injected mouse bypasses the accessibility input filter", pointerBeforeInjectedEvent, CursorRuntime.pointerPosition)
             phase("MOVE")
             waitFor("Real mouse motion must reach the service") { CursorRuntime.status.value == "Cursor tracking" }
             Thread.sleep(300)
@@ -115,6 +125,7 @@ class MouseTrackingTest {
 
     private class ProbeView(context: Context) : View(context) {
         @Volatile var clicks = 0
+        @Volatile var hovers = 0
         @Volatile var longClicks = 0
         @Volatile var moves = 0
         @Volatile var ups = 0
@@ -138,6 +149,10 @@ class MouseTrackingTest {
                 MotionEvent.ACTION_CANCEL -> cancels++
             }
             super.onTouchEvent(event)
+            return true
+        }
+        override fun onHoverEvent(event: MotionEvent): Boolean {
+            hovers++
             return true
         }
     }
