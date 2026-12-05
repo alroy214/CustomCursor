@@ -12,7 +12,7 @@ import com.customcursor.app.model.CursorShape
 import com.customcursor.app.service.CursorOverlayService
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "cursor_prefs")
+internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "cursor_prefs")
 class CursorViewModel(application: Application) : AndroidViewModel(application) {
     private val dataStore = application.dataStore
     private val _config = MutableStateFlow(CursorConfig())
@@ -41,6 +41,14 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
     fun updateBorderColor(c: Int)      = _config.update { it.copy(borderColorArgb=c) }
     fun updateBorderThickness(d: Float)= _config.update { it.copy(borderThicknessDp=d) }
     fun updateOpacity(o: Float)        = _config.update { it.copy(opacity=o) }
+    fun stopCursor() {
+        viewModelScope.launch {
+            dataStore.edit { it[KEY_ENABLED] = false }
+            _config.update { it.copy(isEnabled = false) }
+            val context = getApplication<Application>()
+            context.stopService(Intent(context, CursorOverlayService::class.java))
+        }
+    }
     fun applyAndPersist() {
         viewModelScope.launch {
             val cfg = _config.value
