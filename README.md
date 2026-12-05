@@ -34,3 +34,8 @@ This diagnostic update investigates the Samsung USB case where settings are save
 ## Multi-display preview (1.1.3)
 
 Routes overlays and synthesized gestures to the display identified by each mouse event. If display attribution or overlay creation fails, capture is disabled instead of falling back to the tablet. An idle cursor is hidden after three seconds; this is not exact native stylus switching. The original system cursor remains visible. This preview needs physical Samsung DeX validation; the display resolver test is not an end-to-end multi-display test.
+
+
+## Capture rearm and hotspot preview (1.1.4)
+
+Avoids redundant AccessibilityServiceInfo updates from appearance changes and duplicate configuration notifications. Capture is released on stop and rearmed after a short delay; explicit Set Now can retry a registered but inactive source. This is an experimental mitigation for One UI's stop/start issue, not a verified fix. The original input path is still intercepting mouse events, so Samsung Multi Control handoff is not fixed. Cursor shapes use explicit hotspots: centered for circle/diamond/star, tip for arrow/hand, center for crosshair. No new input source or permission is requested.

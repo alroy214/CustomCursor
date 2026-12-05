@@ -10,8 +10,8 @@ android {
         applicationId = "com.customcursor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.3-multidisplay-preview"
+        versionCode = 6
+        versionName = "1.1.4-capture-rearm-preview"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

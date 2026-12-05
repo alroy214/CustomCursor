@@ -10,7 +10,12 @@ data class CursorConfig(
     val opacity: Float = 1f,
     val isEnabled: Boolean = false
 )
-enum class CursorShape(val label: String) {
-    ARROW("Arrow"), HAND("Hand"), CROSSHAIR("Crosshair"),
-    CIRCLE("Circle"), DIAMOND("Diamond"), STAR("Star")
+/** Hotspot in units of cursor size, relative to each shape's drawing origin. */
+enum class CursorShape(val label: String, val hotspotX: Float, val hotspotY: Float) {
+    ARROW("Arrow", 0f, 0f),
+    HAND("Hand", .47f, .10f),
+    CROSSHAIR("Crosshair", 0f, 0f),
+    CIRCLE("Circle", .5f, .5f),
+    DIAMOND("Diamond", .5f, .5f),
+    STAR("Star", .5f, .5f)
 }
