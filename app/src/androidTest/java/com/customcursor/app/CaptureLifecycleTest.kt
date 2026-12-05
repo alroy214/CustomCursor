@@ -50,13 +50,26 @@ class CaptureLifecycleTest {
             "pointer=${CursorRuntime.pointerPosition}, api=${Build.VERSION.SDK_INT}"
     }
     private fun assertOverlayVisible() {
-        val screenshot = automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
-        try {
-            val pixels = IntArray(screenshot.width * screenshot.height)
-            screenshot.getPixels(pixels, 0, screenshot.width, 0, 0, screenshot.width, screenshot.height)
-            assertTrue("Magenta cursor is not visible; " + snapshot(),
-                pixels.count { Color.red(it) > 230 && Color.blue(it) > 230 && Color.green(it) < 40 } > 150)
-        } finally { screenshot.recycle() }
+        // Input delivery and SurfaceFlinger presentation are asynchronous. Keep the
+        // visibility assertion, but allow a bounded render interval below the 3s idle hide.
+        val deadline = android.os.SystemClock.uptimeMillis() + 2000
+        while (true) {
+            val original = automation.takeScreenshot()
+            val screenshot = original.copy(Bitmap.Config.ARGB_8888, false)
+            original.recycle()
+            try {
+                val pixels = IntArray(screenshot.width * screenshot.height)
+                screenshot.getPixels(pixels, 0, screenshot.width, 0, 0, screenshot.width, screenshot.height)
+                if (pixels.count { Color.red(it) > 230 && Color.blue(it) > 230 && Color.green(it) < 40 } > 150) return
+                if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                    File(context.filesDir, "overlay-failure.png").outputStream().use {
+                        screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    fail("Magenta cursor not visible within 2s; " + snapshot())
+                }
+            } finally { screenshot.recycle() }
+            Thread.sleep(100)
+        }
     }
     @Test fun capturesAndReleasesHardwareMouseTenTimes() {
         assertTrue("Requires API 34 or newer", Build.VERSION.SDK_INT >= 34)

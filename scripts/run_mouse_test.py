@@ -52,10 +52,16 @@ def capture_debug(label):
     shot = subprocess.run(['adb', '-s', args.serial, 'exec-out', 'screencap', '-p'], capture_output=True)
     if shot.returncode == 0:
         (evidence / f'{label}-screen.png').write_bytes(shot.stdout)
+    if label == 'failure':
+        overlay = subprocess.run(['adb', '-s', args.serial, 'exec-out', 'run-as', 'com.customcursor.app',
+                                  'cat', 'files/overlay-failure.png'], capture_output=True)
+        if overlay.returncode == 0:
+            (evidence / 'overlay-failure.png').write_bytes(overlay.stdout)
 
 adb('install', '-r', str(repo / 'app/build/outputs/apk/debug/app-debug.apk'))
 adb('install', '-r', str(repo / 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'))
 adb('shell', 'run-as', 'com.customcursor.app', 'rm', '-f', 'files/mouse-test-phase', check=False)
+adb('shell', 'run-as', 'com.customcursor.app', 'rm', '-f', 'files/overlay-failure.png', check=False)
 ini = args.grpc_config
 if ini is None:
     roots = [Path(tempfile.gettempdir()), Path('/tmp') / ('android-' + getpass.getuser()), Path.home() / 'Library/Caches/TemporaryItems']
