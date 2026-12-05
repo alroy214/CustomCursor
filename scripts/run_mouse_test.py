@@ -5,6 +5,7 @@ started with -feature VirtioMouse -grpc-use-token. No Shizuku or root is used.
 """
 import argparse
 import importlib
+import getpass
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,7 @@ from grpc_tools import protoc
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL', 'emulator-5554'))
 parser.add_argument('--grpc-config', type=Path, help='Emulator pid_*.ini file; auto-detected on Windows')
+parser.add_argument('--lifecycle', action='store_true', help='Run ten hardware mouse capture/release cycles')
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 sdk = Path(os.environ.get('ANDROID_HOME', os.environ.get('ANDROID_SDK_ROOT', '')))
@@ -43,7 +45,11 @@ adb('install', '-r', str(repo / 'app/build/outputs/apk/androidTest/debug/app-deb
 adb('shell', 'run-as', 'com.customcursor.app', 'rm', '-f', 'files/mouse-test-phase', check=False)
 ini = args.grpc_config
 if ini is None:
-    candidates = list((Path(tempfile.gettempdir()) / 'avd/running').glob('pid_*.ini'))
+    roots = [Path(tempfile.gettempdir()), Path('/tmp') / ('android-' + getpass.getuser()), Path.home() / 'Library/Caches/TemporaryItems']
+    for name in ('XDG_RUNTIME_DIR', 'ANDROID_EMULATOR_HOME'):
+        if os.environ.get(name): roots.append(Path(os.environ[name]))
+    candidates = [p for root in roots for p in (root / 'avd/running').glob('pid_*.ini') if 'grpc.token=' in p.read_text()]
+    candidates += [p for root in roots for p in root.glob('avd/running/pid_*_info.ini') if 'grpc.token=' in p.read_text()]
     if not candidates:
         parser.error('Specify --grpc-config with the running emulator pid_*.ini path')
     ini = max(candidates, key=lambda path: path.stat().st_mtime)
@@ -61,17 +67,22 @@ log_path = scratch_path / 'instrumentation.log'
 with log_path.open('w') as output:
     process = subprocess.Popen(['adb', '-s', args.serial, 'shell', 'am', 'instrument', '-w', '-r',
                                 '-e', 'hardwareMouse', 'true', '-e', 'class',
-                                'com.customcursor.app.MouseTrackingTest',
+                                'com.customcursor.app.CaptureLifecycleTest' if args.lifecycle else 'com.customcursor.app.MouseTrackingTest',
                                 'com.customcursor.app.test/androidx.test.runner.AndroidJUnitRunner'],
                                stdout=output, stderr=subprocess.STDOUT)
     seen = set()
-    deadline = time.time() + 160
+    deadline = time.time() + (650 if args.lifecycle else 160)
     while process.poll() is None and time.time() < deadline:
         phase = adb('shell', 'run-as', 'com.customcursor.app', 'cat', 'files/mouse-test-phase', check=False)
         if phase and phase not in seen:
             seen.add(phase)
             print('Test phase:', phase, flush=True)
-            if phase == 'MOVE':
+            if phase.startswith(('CAPTURE_', 'RELEASE_')):
+                # Fresh physical hover events, including a guaranteed move off the edge.
+                mouse(-2000, -3000)
+                mouse(150, 250)
+                mouse(40, 40)
+            elif phase == 'MOVE':
                 mouse(-2000, -3000)
                 mouse(100, 200)
             elif phase == 'CLICK':

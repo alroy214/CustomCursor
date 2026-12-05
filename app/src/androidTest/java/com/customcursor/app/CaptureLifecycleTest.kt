@@ -1,0 +1,129 @@
+package com.customcursor.app
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Build
+import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.accessibility.AccessibilityManager
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import com.customcursor.app.accessibility.CursorDiagnostics
+import com.customcursor.app.accessibility.CursorRuntime
+import com.customcursor.app.model.CursorShape
+import com.customcursor.app.viewmodel.CursorViewModel
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+
+/** Exercise the real application enable/disable path with emulator hardware mouse input. */
+class CaptureLifecycleTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+    private fun shell(command: String): String = automation.executeShellCommand(command).use {
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().use { reader -> reader.readText().trim() }
+    }
+    private fun phase(value: String) {
+        val tmp = File(context.filesDir, "mouse-test-phase.tmp")
+        tmp.writeText(value)
+        check(tmp.renameTo(File(context.filesDir, "mouse-test-phase")))
+    }
+    private fun waitFor(message: String, check: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 20000
+        while (!check() && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        assertTrue("$message; " + snapshot(), check())
+    }
+    private fun snapshot(): String {
+        val info = context.getSystemService(AccessibilityManager::class.java)
+            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .firstOrNull { it.resolveInfo.serviceInfo.packageName == context.packageName }
+        return "status=${CursorRuntime.status.value}, connected=${CursorDiagnostics.connected}, " +
+            "requested=${CursorDiagnostics.requestedSources}, reported=${info?.motionEventSources}, " +
+            "events=${CursorDiagnostics.receivedEvents}, last=${CursorDiagnostics.lastAccessibilityEvent}, " +
+            "pointer=${CursorRuntime.pointerPosition}, api=${Build.VERSION.SDK_INT}"
+    }
+    private fun assertOverlayVisible() {
+        val screenshot = automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+        try {
+            val pixels = IntArray(screenshot.width * screenshot.height)
+            screenshot.getPixels(pixels, 0, screenshot.width, 0, 0, screenshot.width, screenshot.height)
+            assertTrue("Magenta cursor is not visible; " + snapshot(),
+                pixels.count { Color.red(it) > 230 && Color.blue(it) > 230 && Color.green(it) < 40 } > 150)
+        } finally { screenshot.recycle() }
+    }
+    @Test fun capturesAndReleasesHardwareMouseTenTimes() {
+        assumeTrue(Build.VERSION.SDK_INT >= 34)
+        assumeTrue("Requires emulator hardware driver", InstrumentationRegistry.getArguments().getString("hardwareMouse") == "true")
+        val previous = shell("settings get secure enabled_accessibility_services")
+        val previousEnabled = shell("settings get secure accessibility_enabled")
+        shell("settings delete secure enabled_accessibility_services")
+        Thread.sleep(300)
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        lateinit var probe: NativeProbe
+        try {
+            scenario.onActivity { activity ->
+                probe = NativeProbe(activity)
+                activity.setContentView(probe)
+                ViewModelProvider(activity)[CursorViewModel::class.java].stopCursor()
+            }
+            shell("settings put secure enabled_accessibility_services com.customcursor.app/com.customcursor.app.accessibility.CursorAccessibilityService")
+            shell("settings put secure accessibility_enabled 1")
+            waitFor("Service connected and disabled") { CursorDiagnostics.connected && CursorRuntime.status.value.startsWith("Ready") }
+            for (cycle in 1..10) {
+                val beforeCapture = CursorDiagnostics.receivedEvents
+                scenario.onActivity {
+                    ViewModelProvider(it)[CursorViewModel::class.java].apply {
+                        updateShape(CursorShape.CIRCLE)
+                        updateFillColor(Color.MAGENTA)
+                        updateOpacity(1f)
+                        updateSize(48f)
+                        applyAndPersist()
+                    }
+                }
+                waitFor("Cycle $cycle: capture registered") { CursorRuntime.status.value.startsWith("Cursor ready") }
+                Log.i("CaptureLifecycle", "Cycle $cycle before mouse: " + snapshot())
+                phase("CAPTURE_$cycle")
+                waitFor("Cycle $cycle: physical mouse events reach service") {
+                    CursorDiagnostics.receivedEvents > beforeCapture && CursorRuntime.status.value == "Cursor tracking"
+                }
+                Thread.sleep(250)
+                assertOverlayVisible()
+                Log.i("CaptureLifecycle", "Cycle $cycle CAPTURE passed: " + snapshot())
+                scenario.onActivity { ViewModelProvider(it)[CursorViewModel::class.java].stopCursor() }
+                waitFor("Cycle $cycle: source released") { CursorRuntime.status.value.startsWith("Ready") && CursorDiagnostics.requestedSources == 0 }
+                val nativeBefore = probe.hovers
+                val serviceBefore = CursorDiagnostics.receivedEvents
+                phase("RELEASE_$cycle")
+                waitFor("Cycle $cycle: native mouse movement restored") { probe.hovers > nativeBefore }
+                Thread.sleep(600)
+                assertEquals("Cycle $cycle: stopped service should receive no mouse events", serviceBefore, CursorDiagnostics.receivedEvents)
+                Log.i("CaptureLifecycle", "Cycle $cycle RELEASE passed: native=${probe.hovers}; " + snapshot())
+            }
+            phase("DONE")
+        } finally {
+            phase("FINISHED")
+            scenario.onActivity { ViewModelProvider(it)[CursorViewModel::class.java].stopCursor() }
+            if (previous == "null" || previous.isEmpty()) shell("settings delete secure enabled_accessibility_services")
+            else shell("settings put secure enabled_accessibility_services $previous")
+            if (previousEnabled == "null" || previousEnabled.isEmpty()) shell("settings delete secure accessibility_enabled")
+            else shell("settings put secure accessibility_enabled $previousEnabled")
+            scenario.close()
+        }
+    }
+    private class NativeProbe(context: Context) : View(context) {
+        @Volatile var hovers = 0
+        init { setBackgroundColor(Color.WHITE) }
+        override fun onHoverEvent(event: MotionEvent): Boolean {
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) hovers++
+            return true
+        }
+    }
+}
