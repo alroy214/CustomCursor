@@ -1,5 +1,6 @@
 package com.customcursor.app.ui.screens
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -24,6 +25,8 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.customcursor.app.accessibility.CursorAccessibilityService
 import com.customcursor.app.model.CursorShape
 import com.customcursor.app.service.CursorOverlayService
 import com.customcursor.app.ui.components.ColorPickerDialog
@@ -36,6 +39,11 @@ import com.customcursor.app.viewmodel.CursorViewModel
 fun DashboardScreen(vm: CursorViewModel) {
     val config by vm.config.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    var serviceOn by remember(ctx) { mutableStateOf(isAccOn(ctx)) }
+    LifecycleResumeEffect(ctx) {
+        serviceOn = isAccOn(ctx)
+        onPauseOrDispose { }
+    }
     var showFill by remember { mutableStateOf(false) }
     var showBorder by remember { mutableStateOf(false) }
     var applied by remember { mutableStateOf(false) }
@@ -75,7 +83,6 @@ fun DashboardScreen(vm: CursorViewModel) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            val serviceOn = isAccOn(ctx)
             val statusBrush = if (serviceOn)
                 Brush.horizontalGradient(listOf(Color(0xFF1B5E20), Color(0xFF2E7D32)))
             else
@@ -285,7 +292,7 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 fun isAccOn(ctx: Context): Boolean {
-    val name = "${ctx.packageName}/.accessibility.CursorAccessibilityService"
+    val service = ComponentName(ctx, CursorAccessibilityService::class.java)
     val enabled = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-    return enabled.split(':').any { it.equals(name, ignoreCase = true) }
+    return enabled.split(':').any { ComponentName.unflattenFromString(it) == service }
 }
