@@ -33,6 +33,24 @@ class CursorAccessibilityService : AccessibilityService() {
     private var gestures: MouseGestureController? = null
     private var hideJob: Job? = null
     private var routingError: String? = null
+    private var captureJob: Job? = null
+    private var appliedSources: Int? = null
+
+    private fun wantsCapture() = cfg.isEnabled && !trackingFailed && !diagnosticMode
+
+    @android.annotation.TargetApi(34)
+    private fun applyCaptureSources(sources: Int): Boolean {
+        if (appliedSources == sources) return true
+        return runCatching {
+            val info = serviceInfo ?: return false
+            if (info.motionEventSources != sources) {
+                info.setMotionEventSources(sources)
+                serviceInfo = info
+            }
+            appliedSources = sources
+            true
+        }.getOrDefault(false)
+    }
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayChanged(displayId: Int) {}
@@ -108,12 +126,13 @@ class CursorAccessibilityService : AccessibilityService() {
                 trackingFailed = false
                 routingError = null
                 overlays.values.forEach { it.view.updateConfig(cfg) }
-                updateTracking()
+                updateTracking(retry = true)
             }
         }
     }
     override fun onServiceConnected() {
         super.onServiceConnected()
+        appliedSources = null
         CursorDiagnostics.connected = true
         displays = getSystemService(DisplayManager::class.java)
         resolver = MotionDisplayResolver(getSystemService(InputManager::class.java))
@@ -143,27 +162,60 @@ class CursorAccessibilityService : AccessibilityService() {
             }
         }
     }
-    private fun updateTracking() {
+    private fun updateTracking(retry: Boolean = false) {
         if (Build.VERSION.SDK_INT < 34) {
             CursorRuntime.update("Mouse tracking requires Android 14 or newer")
             return
         }
-        val info = serviceInfo ?: return
-        val sources = if (cfg.isEnabled && !trackingFailed && !diagnosticMode) InputDevice.SOURCE_MOUSE else 0
-        if (!diagnosticMode) CursorDiagnostics.requestedSources = sources
-        info.setMotionEventSources(sources)
-        serviceInfo = info
-        if (!cfg.isEnabled || trackingFailed || diagnosticMode) { hideAll(); stopGestures() }
-        CursorRuntime.update(when {
-            diagnosticMode -> "Mouse check running - capture paused"
-            trackingFailed -> routingError ?: "Cursor paused - another touch gesture interrupted it. Tap Set Now to resume"
-            !cfg.isEnabled -> "Ready - tap Set Now"
-            else -> "Cursor ready - move your mouse"
-        })
+        val wanted = wantsCapture()
+        if (!diagnosticMode) CursorDiagnostics.requestedSources = if (wanted) InputDevice.SOURCE_MOUSE else 0
+        if (!wanted) {
+            captureJob?.cancel()
+            captureJob = null
+            val released = applyCaptureSources(0)
+            hideAll()
+            stopGestures()
+            CursorRuntime.update(when {
+                !released -> "Could not release capture - disable CustomCursor in Accessibility settings"
+                diagnosticMode -> "Mouse check running - capture paused"
+                trackingFailed -> routingError ?: "Cursor paused - another touch gesture interrupted it. Tap Set Now to resume"
+                else -> "Ready - tap Set Now"
+            })
+            return
+        }
+        // Apply and DataStore can both notify us. Do not reset a working input
+        // filter just because appearance settings changed. Explicit retry when
+        // no mouse event has arrived is allowed to cycle the source once.
+        if (retry && appliedSources == InputDevice.SOURCE_MOUSE && activeDisplay == null && captureJob == null) {
+            if (!applyCaptureSources(0)) {
+                failRouting("Cannot reset mouse capture - disable CustomCursor in Accessibility settings")
+                return
+            }
+            hideAll()
+            stopGestures()
+        }
+        if (appliedSources == InputDevice.SOURCE_MOUSE) {
+            if (activeDisplay == null) CursorRuntime.update("Cursor ready - move your mouse")
+            return
+        }
+        if (captureJob != null) return
+        CursorRuntime.update("Starting mouse capture")
+        captureJob = scope.launch {
+            // Separate the disable and enable transactions on One UI.
+            delay(350)
+            captureJob = null
+            if (!wantsCapture()) return@launch
+            if (!applyCaptureSources(InputDevice.SOURCE_MOUSE)) {
+                failRouting("Cannot register mouse capture - tap Set Now to retry")
+                return@launch
+            }
+            CursorRuntime.update("Cursor ready - move your mouse")
+        }
     }
     override fun onMotionEvent(event: MotionEvent) {
         CursorDiagnostics.record(event)
-        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !cfg.isEnabled || trackingFailed || diagnosticMode) return
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !wantsCapture() ||
+            appliedSources != InputDevice.SOURCE_MOUSE) return
         val displayId = resolver.resolve(event)
         if (displayId == null || displays.getDisplay(displayId) == null) {
             failRouting("Mouse display unknown - capture disabled. Tap Set Now to retry")
@@ -207,6 +259,8 @@ class CursorAccessibilityService : AccessibilityService() {
     override fun onInterrupt(){hideAll()}
     override fun onDestroy(){
         CursorDiagnostics.connected = false
+        captureJob?.cancel()
+        captureJob = null
         if (Build.VERSION.SDK_INT >= 34) runCatching {
             serviceInfo?.let { it.setMotionEventSources(0); serviceInfo = it }
         }
@@ -221,7 +275,8 @@ class CursorAccessibilityService : AccessibilityService() {
     }
 }
 class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx) {
-    private var cx=-999f; private var cy=-999f
+    private var cx=0f; private var cy=0f
+    private var cursorVisible = false
     private val fp=Paint(Paint.ANTI_ALIAS_FLAG)
     private val bp=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE}
     init{apply()}
@@ -232,12 +287,15 @@ class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx)
         val location = IntArray(2)
         getLocationOnScreen(location)
         cx = screenX - location[0]; cy = screenY - location[1]
+        cursorVisible = true
         invalidate()
     }
-    fun hideCursor(){cx=-999f;cy=-999f;invalidate()}
+    fun hideCursor(){cursorVisible=false;invalidate()}
     override fun onDraw(canvas: Canvas) {
-        if(cx<0) return
+        if(!cursorVisible) return
         val s=cfg.sizeDp*resources.displayMetrics.density
+        canvas.save()
+        canvas.translate(-cfg.shape.hotspotX * s, -cfg.shape.hotspotY * s)
         when(cfg.shape){
             CursorShape.ARROW->{val p=Path().apply{moveTo(cx,cy);lineTo(cx,cy+s*.75f);lineTo(cx+s*.28f,cy+s*.55f);lineTo(cx+s*.44f,cy+s*.92f);lineTo(cx+s*.56f,cy+s*.88f);lineTo(cx+s*.4f,cy+s*.5f);lineTo(cx+s*.62f,cy+s*.5f);close()};canvas.drawPath(p,fp);canvas.drawPath(p,bp)}
             CursorShape.CIRCLE->{canvas.drawCircle(cx+s/2,cy+s/2,s/2,fp);canvas.drawCircle(cx+s/2,cy+s/2,s/2,bp)}
@@ -246,5 +304,6 @@ class CursorOverlayView(ctx: Context, private var cfg: CursorConfig) : View(ctx)
             CursorShape.STAR->{val p=Path();val ocx=cx+s/2;val ocy=cy+s/2;for(i in 0 until 10){val a=Math.PI/5*i-Math.PI/2;val r=if(i%2==0)s/2 else s/2*.4f;val x=ocx+r*cos(a).toFloat();val y=ocy+r*sin(a).toFloat();if(i==0)p.moveTo(x,y) else p.lineTo(x,y)};p.close();canvas.drawPath(p,fp);canvas.drawPath(p,bp)}
             CursorShape.HAND->{val p=Path().apply{moveTo(cx+s*.3f,cy+s*.4f);lineTo(cx+s*.3f,cy+s*.85f);lineTo(cx+s*.7f,cy+s*.85f);lineTo(cx+s*.7f,cy+s*.25f);lineTo(cx+s*.62f,cy+s*.25f);lineTo(cx+s*.62f,cy+s*.15f);lineTo(cx+s*.52f,cy+s*.15f);lineTo(cx+s*.52f,cy+s*.1f);lineTo(cx+s*.42f,cy+s*.1f);lineTo(cx+s*.42f,cy+s*.15f);lineTo(cx+s*.38f,cy+s*.15f);lineTo(cx+s*.38f,cy+s*.25f);lineTo(cx+s*.3f,cy+s*.25f);close()};canvas.drawPath(p,fp);canvas.drawPath(p,bp)}
         }
+        canvas.restore()
     }
 }
