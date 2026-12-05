@@ -23,3 +23,9 @@ The project uses Java 17, Android SDK 35 and Gradle 8.7. Build with `./gradlew a
 `AccessibilityStatusTest` checks enabled-service detection and status refresh. `MouseTrackingTest` checks visible overlay pixels, click, drag, wheel, long-press mapping and restoration of ordinary input using a hardware-emulated mouse. The mouse test needs the emulator-side event driver in `scripts/run_mouse_test.py`; it does not treat direct service callback invocation as proof of hardware event delivery.
 
 Samsung One UI compatibility still requires verification on a Samsung device.
+
+## USB mouse diagnostics
+
+Version 1.1.1-diagnostics adds **Check USB mouse**. This temporarily pauses capture so the app can record the input source received by an ordinary foreground view. **Show test cursor** draws the saved cursor at screen center for three seconds independently of mouse input. The user can indicate whether it was visible and copy a report containing Android/device details, input device sources, system-acknowledged accessibility sources and separate event counts. Nothing is sent automatically.
+
+This diagnostic update investigates the Samsung USB case where settings are saved and the service reports ready but no custom cursor appears. It does not claim to fix that device-specific failure.

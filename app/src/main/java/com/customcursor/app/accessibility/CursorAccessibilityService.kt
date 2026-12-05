@@ -19,12 +19,33 @@ class CursorAccessibilityService : AccessibilityService() {
     private var cfg = CursorConfig()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var trackingFailed = false
+    private var diagnosticMode = false
+    private var overlayTest: Job? = null
     private val gestures by lazy { MouseGestureController(this) {
-        if (cfg.isEnabled) trackingFailed = true
+        if (cfg.isEnabled && !diagnosticMode) trackingFailed = true
         updateTracking()
     } }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: Intent) {
+            when (i.action) {
+                CursorDiagnostics.ACTION_BEGIN -> {
+                    CursorDiagnostics.sourcesBeforeCheck = if (Build.VERSION.SDK_INT >= 34) serviceInfo?.motionEventSources ?: -1 else -1
+                    diagnosticMode = true
+                    updateTracking()
+                    return
+                }
+                CursorDiagnostics.ACTION_END -> { diagnosticMode = false; overlayTest?.cancel(); updateTracking(); return }
+                CursorDiagnostics.ACTION_TEST_OVERLAY -> {
+                    overlayTest?.cancel()
+                    overlayTest = scope.launch {
+                        val bounds = wm.currentWindowMetrics.bounds
+                        overlay?.moveTo(bounds.exactCenterX(), bounds.exactCenterY())
+                        delay(3000)
+                        overlay?.hideCursor()
+                    }
+                    return
+                }
+            }
             if (i.action==CursorOverlayService.ACTION_UPDATE_CONFIG) {
                 cfg=cfg.copy(
                     shape=CursorShape.entries.find{it.name==i.getStringExtra(CursorOverlayService.EXTRA_CONFIG_SHAPE)}?:cfg.shape,
@@ -42,6 +63,7 @@ class CursorAccessibilityService : AccessibilityService() {
     }
     override fun onServiceConnected() {
         super.onServiceConnected()
+        CursorDiagnostics.connected = true
         wm=getSystemService(WINDOW_SERVICE) as WindowManager
         val v=CursorOverlayView(this,cfg)
         val p=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
@@ -49,7 +71,11 @@ class CursorAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT)
         wm.addView(v,p); overlay=v
-        val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG)
+        val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
+            addAction(CursorDiagnostics.ACTION_BEGIN)
+            addAction(CursorDiagnostics.ACTION_END)
+            addAction(CursorDiagnostics.ACTION_TEST_OVERLAY)
+        }
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU) registerReceiver(receiver,f,RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver,f)
         scope.launch {
@@ -74,17 +100,21 @@ class CursorAccessibilityService : AccessibilityService() {
             return
         }
         val info = serviceInfo ?: return
-        info.setMotionEventSources(if (cfg.isEnabled && !trackingFailed) InputDevice.SOURCE_MOUSE else 0)
+        val sources = if (cfg.isEnabled && !trackingFailed && !diagnosticMode) InputDevice.SOURCE_MOUSE else 0
+        if (!diagnosticMode) CursorDiagnostics.requestedSources = sources
+        info.setMotionEventSources(sources)
         serviceInfo = info
-        if (!cfg.isEnabled || trackingFailed) { overlay?.hideCursor(); gestures.stop() }
+        if (!cfg.isEnabled || trackingFailed || diagnosticMode) { overlay?.hideCursor(); gestures.stop() }
         CursorRuntime.update(when {
+            diagnosticMode -> "Mouse check running - capture paused"
             trackingFailed -> "Cursor paused - another touch gesture interrupted it. Tap Set Now to resume"
             !cfg.isEnabled -> "Ready - tap Set Now"
             else -> "Cursor ready - move your mouse"
         })
     }
     override fun onMotionEvent(event: MotionEvent) {
-        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !cfg.isEnabled || trackingFailed) return
+        CursorDiagnostics.record(event)
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !cfg.isEnabled || trackingFailed || diagnosticMode) return
         overlay?.moveTo(event.rawX, event.rawY)
         CursorRuntime.pointerPosition = event.rawX to event.rawY
         gestures.accept(event)
@@ -93,6 +123,7 @@ class CursorAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(e: AccessibilityEvent?){}
     override fun onInterrupt(){overlay?.hideCursor()}
     override fun onDestroy(){
+        CursorDiagnostics.connected = false
         if (Build.VERSION.SDK_INT >= 34) runCatching {
             serviceInfo?.let { it.setMotionEventSources(0); serviceInfo = it }
         }
