@@ -28,7 +28,7 @@ internal object HandoffTrace {
     }
     fun devices(context: Context, reason: String) {
         val manager = context.getSystemService(InputManager::class.java)
-        val list = manager.inputDeviceIds.mapNotNull { id -> manager.getInputDevice(id)?.let {
+        val list = manager.inputDeviceIds.asSequence().mapNotNull { id -> manager.getInputDevice(id)?.let {
             "id=$id name=${it.name} sources=0x${it.sources.toString(16)} virtual=${it.isVirtual} external=${it.isExternal}"
         } }
         log("DEVICES $reason: ${list.joinToString(" | ")}")
