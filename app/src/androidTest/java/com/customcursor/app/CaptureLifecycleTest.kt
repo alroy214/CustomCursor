@@ -76,6 +76,10 @@ class CaptureLifecycleTest {
             shell("settings put secure enabled_accessibility_services com.customcursor.app/com.customcursor.app.accessibility.CursorAccessibilityService")
             shell("settings put secure accessibility_enabled 1")
             waitFor("Service connected and disabled") { CursorDiagnostics.connected && CursorRuntime.status.value.startsWith("Ready") }
+            val nativeBeforeCheck = probe.hovers
+            phase("NATIVE_PRECHECK")
+            waitFor("Preflight: hardware mouse reaches the ordinary window before capture") { probe.hovers > nativeBeforeCheck }
+            Log.i("CaptureLifecycle", "NATIVE PRECHECK passed: native=${probe.hovers} lastNative=${probe.last}; " + snapshot())
             for (cycle in 1..10) {
                 val beforeCapture = CursorDiagnostics.receivedEvents
                 scenario.onActivity {
