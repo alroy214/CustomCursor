@@ -35,6 +35,22 @@ class CursorAccessibilityService : AccessibilityService() {
     private var routingError: String? = null
     private var captureJob: Job? = null
     private var appliedSources: Int? = null
+    private var lifecycleWatchdog: Job? = null
+
+    private fun stopLifecycleCheck() {
+        lifecycleWatchdog?.cancel()
+        lifecycleWatchdog = null
+        // Pause immediately, then persist disabled before accepting normal input again.
+        diagnosticMode = true
+        cfg = cfg.copy(isEnabled = false)
+        updateTracking()
+        scope.launch {
+            dataStore.edit { it[booleanPreferencesKey("enabled")] = false }
+            diagnosticMode = false
+            cfg = cfg.copy(isEnabled = false)
+            updateTracking()
+        }
+    }
 
     private fun wantsCapture() = cfg.isEnabled && !trackingFailed && !diagnosticMode
 
@@ -96,6 +112,17 @@ class CursorAccessibilityService : AccessibilityService() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, i: Intent) {
             when (i.action) {
+                CursorDiagnostics.ACTION_ARM_LIFECYCLE -> {
+                    diagnosticMode = false
+                    lifecycleWatchdog?.cancel()
+                    lifecycleWatchdog = scope.launch {
+                        delay(70000)
+                        stopLifecycleCheck()
+                    }
+                    updateTracking()
+                    return
+                }
+                CursorDiagnostics.ACTION_STOP_LIFECYCLE -> { stopLifecycleCheck(); return }
                 CursorDiagnostics.ACTION_BEGIN -> {
                     CursorDiagnostics.sourcesBeforeCheck = if (Build.VERSION.SDK_INT >= 34) serviceInfo?.motionEventSources ?: -1 else -1
                     diagnosticMode = true
@@ -143,6 +170,8 @@ class CursorAccessibilityService : AccessibilityService() {
             addAction(CursorDiagnostics.ACTION_BEGIN)
             addAction(CursorDiagnostics.ACTION_END)
             addAction(CursorDiagnostics.ACTION_TEST_OVERLAY)
+            addAction(CursorDiagnostics.ACTION_ARM_LIFECYCLE)
+            addAction(CursorDiagnostics.ACTION_STOP_LIFECYCLE)
         }
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU) registerReceiver(receiver,f,RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver,f)

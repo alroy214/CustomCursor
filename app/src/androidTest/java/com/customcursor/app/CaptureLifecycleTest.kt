@@ -19,7 +19,6 @@ import com.customcursor.app.accessibility.CursorRuntime
 import com.customcursor.app.model.CursorShape
 import com.customcursor.app.viewmodel.CursorViewModel
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 
@@ -51,17 +50,30 @@ class CaptureLifecycleTest {
             "pointer=${CursorRuntime.pointerPosition}, api=${Build.VERSION.SDK_INT}"
     }
     private fun assertOverlayVisible() {
-        val screenshot = automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
-        try {
-            val pixels = IntArray(screenshot.width * screenshot.height)
-            screenshot.getPixels(pixels, 0, screenshot.width, 0, 0, screenshot.width, screenshot.height)
-            assertTrue("Magenta cursor is not visible; " + snapshot(),
-                pixels.count { Color.red(it) > 230 && Color.blue(it) > 230 && Color.green(it) < 40 } > 150)
-        } finally { screenshot.recycle() }
+        // Input delivery and SurfaceFlinger presentation are asynchronous. Keep the
+        // visibility assertion, but allow a bounded render interval below the 3s idle hide.
+        val deadline = android.os.SystemClock.uptimeMillis() + 2000
+        while (true) {
+            val original = automation.takeScreenshot()
+            val screenshot = original.copy(Bitmap.Config.ARGB_8888, false)
+            original.recycle()
+            try {
+                val pixels = IntArray(screenshot.width * screenshot.height)
+                screenshot.getPixels(pixels, 0, screenshot.width, 0, 0, screenshot.width, screenshot.height)
+                if (pixels.count { Color.red(it) > 230 && Color.blue(it) > 230 && Color.green(it) < 40 } > 150) return
+                if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                    File(context.filesDir, "overlay-failure.png").outputStream().use {
+                        screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    fail("Magenta cursor not visible within 2s; " + snapshot())
+                }
+            } finally { screenshot.recycle() }
+            Thread.sleep(100)
+        }
     }
     @Test fun capturesAndReleasesHardwareMouseTenTimes() {
-        assumeTrue(Build.VERSION.SDK_INT >= 34)
-        assumeTrue("Requires emulator hardware driver", InstrumentationRegistry.getArguments().getString("hardwareMouse") == "true")
+        assertTrue("Requires API 34 or newer", Build.VERSION.SDK_INT >= 34)
+        assertEquals("Requires emulator hardware driver", "true", InstrumentationRegistry.getArguments().getString("hardwareMouse"))
         val previous = shell("settings get secure enabled_accessibility_services")
         val previousEnabled = shell("settings get secure accessibility_enabled")
         shell("settings delete secure enabled_accessibility_services")
@@ -77,6 +89,10 @@ class CaptureLifecycleTest {
             shell("settings put secure enabled_accessibility_services com.customcursor.app/com.customcursor.app.accessibility.CursorAccessibilityService")
             shell("settings put secure accessibility_enabled 1")
             waitFor("Service connected and disabled") { CursorDiagnostics.connected && CursorRuntime.status.value.startsWith("Ready") }
+            val nativeBeforeCheck = probe.hovers
+            phase("NATIVE_PRECHECK")
+            waitFor("Preflight: hardware mouse reaches the ordinary window before capture") { probe.hovers > nativeBeforeCheck }
+            Log.i("CaptureLifecycle", "NATIVE PRECHECK passed: native=${probe.hovers} lastNative=${probe.last}; " + snapshot())
             for (cycle in 1..10) {
                 val beforeCapture = CursorDiagnostics.receivedEvents
                 scenario.onActivity {
@@ -96,6 +112,7 @@ class CaptureLifecycleTest {
                 }
                 Thread.sleep(250)
                 assertOverlayVisible()
+                assertTrue("Expected VirtioMouse hardware device: " + snapshot(), CursorDiagnostics.lastAccessibilityEvent.contains("name=QEMU Virtio Mouse"))
                 Log.i("CaptureLifecycle", "Cycle $cycle CAPTURE passed: " + snapshot())
                 scenario.onActivity { ViewModelProvider(it)[CursorViewModel::class.java].stopCursor() }
                 waitFor("Cycle $cycle: source released") { CursorRuntime.status.value.startsWith("Ready") && CursorDiagnostics.requestedSources == 0 }
@@ -105,7 +122,7 @@ class CaptureLifecycleTest {
                 waitFor("Cycle $cycle: native mouse movement restored") { probe.hovers > nativeBefore }
                 Thread.sleep(600)
                 assertEquals("Cycle $cycle: stopped service should receive no mouse events", serviceBefore, CursorDiagnostics.receivedEvents)
-                Log.i("CaptureLifecycle", "Cycle $cycle RELEASE passed: native=${probe.hovers}; " + snapshot())
+                Log.i("CaptureLifecycle", "Cycle $cycle RELEASE passed: native=${probe.hovers} lastNative=${probe.last}; " + snapshot())
             }
             phase("DONE")
         } finally {
@@ -120,9 +137,14 @@ class CaptureLifecycleTest {
     }
     private class NativeProbe(context: Context) : View(context) {
         @Volatile var hovers = 0
+        @Volatile var last = "none"
         init { setBackgroundColor(Color.WHITE) }
         override fun onHoverEvent(event: MotionEvent): Boolean {
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) hovers++
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                assertEquals("QEMU Virtio Mouse", event.device?.name)
+                hovers++
+                last = CursorDiagnostics.eventSummary(event)
+            }
             return true
         }
     }
