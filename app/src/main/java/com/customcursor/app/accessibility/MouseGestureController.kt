@@ -3,6 +3,8 @@ package com.customcursor.app.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.content.Context
+import android.os.Build
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import kotlin.math.abs
@@ -10,6 +12,8 @@ import kotlin.math.abs
 /** Uses only the public accessibility gesture API. Original mouse events are consumed. */
 internal class MouseGestureController(
     private val service: AccessibilityService,
+    private val displayId: Int,
+    private val displayContext: Context,
     private val onFailure: () -> Unit
 ) {
     private var stroke: GestureDescription.StrokeDescription? = null
@@ -24,10 +28,13 @@ internal class MouseGestureController(
     private var secondary = false
     private var wheel = 0f
     private var horizontalWheel = 0f
+    private var generation = 0
+    val inProgress: Boolean get() = busy || pressed || secondary || release || stroke != null
 
     fun stop() {
         // Removing the mouse source rebuilds Android's input filter and cancels any
         // in-progress accessibility gesture. Do not start another stroke during that reset.
+        generation++
         reset()
     }
 
@@ -82,7 +89,7 @@ internal class MouseGestureController(
             stroke = if (ending) null else next
             dispatch(next)
         } else if (abs(wheel) > 0.001f || abs(horizontalWheel) > 0.001f) {
-            val metrics = service.resources.displayMetrics
+            val metrics = displayContext.resources.displayMetrics
             val margin = 48 * metrics.density
             val delta = (wheel * 80 * metrics.density).coerceIn(-metrics.heightPixels / 3f, metrics.heightPixels / 3f)
             val deltaX = (-horizontalWheel * 80 * metrics.density).coerceIn(-metrics.widthPixels / 3f, metrics.widthPixels / 3f)
@@ -98,17 +105,26 @@ internal class MouseGestureController(
 
     private fun dispatch(next: GestureDescription.StrokeDescription) {
         busy = true
+        val epoch = generation
+        val builder = GestureDescription.Builder().addStroke(next)
+        if (Build.VERSION.SDK_INT >= 30) builder.setDisplayId(displayId)
         val accepted = service.dispatchGesture(
-            GestureDescription.Builder().addStroke(next).build(),
+            builder.build(),
             object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) { busy = false; pump() }
-                override fun onCancelled(gestureDescription: GestureDescription?) { reset(); onFailure() }
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (generation != epoch) return
+                    busy = false; pump()
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (generation != epoch) return
+                    reset(); onFailure()
+                }
             }, null
         )
         if (!accepted) { reset(); onFailure() }
     }
 
     private fun reset() {
-        stroke = null; busy = false; pressed = false; release = false; moved = false; wheel = 0f; horizontalWheel = 0f
+        stroke = null; busy = false; pressed = false; release = false; moved = false; secondary = false; wheel = 0f; horizontalWheel = 0f
     }
 }
