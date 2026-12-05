@@ -26,6 +26,8 @@ parser.add_argument('--tablet-check', action='store_true', help='Exercise the ta
 parser.add_argument('--watchdog-check', action='store_true', help='Verify service-side automatic capture release')
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
+evidence = repo / 'lifecycle-debug'
+evidence.mkdir(exist_ok=True)
 sdk = Path(os.environ.get('ANDROID_HOME', os.environ.get('ANDROID_SDK_ROOT', '')))
 proto = sdk / 'emulator/lib/emulator_controller.proto'
 if not proto.is_file():
@@ -42,6 +44,14 @@ rpc = importlib.import_module('emulator_controller_pb2_grpc')
 
 def adb(*arguments, check=True):
     return subprocess.run(['adb', '-s', args.serial, *arguments], capture_output=True, text=True, check=check).stdout.strip()
+
+def capture_debug(label):
+    for name, command in [('input', ['dumpsys', 'input']), ('window', ['dumpsys', 'window']),
+                          ('accessibility', ['dumpsys', 'accessibility']), ('properties', ['getprop'])]:
+        (evidence / f'{label}-{name}.txt').write_text(adb('shell', *command, check=False), encoding='utf-8')
+    shot = subprocess.run(['adb', '-s', args.serial, 'exec-out', 'screencap', '-p'], capture_output=True)
+    if shot.returncode == 0:
+        (evidence / f'{label}-screen.png').write_bytes(shot.stdout)
 
 adb('install', '-r', str(repo / 'app/build/outputs/apk/debug/app-debug.apk'))
 adb('install', '-r', str(repo / 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'))
@@ -99,7 +109,12 @@ with log_path.open('w') as output:
         if phase and phase not in seen:
             seen.add(phase)
             print('Test phase:', phase, flush=True)
-            if phase.startswith(('CAPTURE_', 'RELEASE_')):
+            if phase == 'NATIVE_PRECHECK':
+                capture_debug('preflight')
+                mouse(-2000, -3000)
+                mouse(150, 250)
+                mouse(40, 40)
+            elif phase.startswith(('CAPTURE_', 'RELEASE_')):
                 # Fresh physical hover events, including a guaranteed move off the edge.
                 mouse(-2000, -3000)
                 mouse(150, 250)
@@ -135,5 +150,6 @@ required_phases = {f'{phase}_{cycle}' for phase in ('CAPTURE', 'RELEASE') for cy
 if (process.returncode != 0 or 'OK (1 test)' not in result or
         'INSTRUMENTATION_STATUS_CODE: -3' in result or
         (args.lifecycle and not required_phases.issubset(seen))):
+    capture_debug('failure')
     sys.exit(1)
 scratch.cleanup()
