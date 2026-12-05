@@ -109,7 +109,7 @@ class MouseDiagnosticsActivity : ComponentActivity() {
         val info = manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             .firstOrNull { it.resolveInfo.serviceInfo.packageName == packageName }
         val reported = if (Build.VERSION.SDK_INT >= 34) info?.motionEventSources else null
-        return "requested=${CursorDiagnostics.requestedSources} reported=$reported status=${CursorRuntime.status.value}"
+        return "requested=${CursorDiagnostics.requestedSources} mask=${CursorDiagnostics.appliedMask} reported=$reported status=${CursorRuntime.status.value}"
     }
 
     private fun appendCycle(line: String) {
@@ -138,10 +138,17 @@ class MouseDiagnosticsActivity : ComponentActivity() {
                         viewModel.applyAndPersist()
                         awaitStatus("capture") { CursorRuntime.status.value.startsWith("Cursor ready") || CursorRuntime.status.value == "Cursor tracking" }
                         val before = CursorDiagnostics.receivedEvents
+                        val drawsBefore = CursorDiagnostics.drawnMoves
+                        val movesBefore = CursorDiagnostics.acceptedMoves
+                        val nativeBeforeCapture = foregroundEvents
                         delay(2000)
                         val delivered = CursorDiagnostics.receivedEvents - before
-                        val captured = delivered > 0 && CursorRuntime.status.value == "Cursor tracking"
-                        appendCycle("Cycle $cycle CAPTURE ${if (captured) "PASS" else "NO INPUT / FAIL"}: events=$delivered ${sourceSnapshot()} last=${CursorDiagnostics.lastAccessibilityEvent}")
+                        val drawn = CursorDiagnostics.drawnMoves - drawsBefore
+                        val moved = CursorDiagnostics.acceptedMoves - movesBefore
+                        val nativeDuringCapture = foregroundEvents - nativeBeforeCapture
+                        val captured = drawn >= 2 && moved >= 2 && nativeDuringCapture == 0 &&
+                            CursorRuntime.status.value == "Cursor tracking"
+                        appendCycle("Cycle $cycle CAPTURE ${if (captured) "PASS" else "NO INPUT / FAIL"}: events=$delivered drawn=$drawn moves=$moved native=$nativeDuringCapture ${sourceSnapshot()} last=${CursorDiagnostics.lastAccessibilityEvent}")
                         lifecycleStatus.text = "Cycle $cycle/10: release. Keep moving inside this window."
                         viewModel.stopCursor()
                         awaitStatus("release") { CursorDiagnostics.requestedSources == 0 && CursorRuntime.status.value.startsWith("Ready") }
@@ -153,6 +160,7 @@ class MouseDiagnosticsActivity : ComponentActivity() {
                         val released = native > 0 && leaked == 0
                         appendCycle("Cycle $cycle RELEASE ${if (released) "PASS" else "NO INPUT / FAIL"}: native=$native service=$leaked ${sourceSnapshot()} last=$lastEvent")
                         if (captured && released) passed++
+                        else break
                     }
                 }
                 lifecycleStatus.text = "$passed/10 cycles passed. Releasing mouse. Copy diagnostic report to share results."
