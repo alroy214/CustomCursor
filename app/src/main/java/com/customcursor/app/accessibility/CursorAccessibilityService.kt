@@ -136,7 +136,7 @@ class CursorAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun wantsCapture() = cfg.isEnabled && !trackingFailed && !diagnosticMode
+    private fun wantsCapture() = !SamsungNativeCursor.available && cfg.isEnabled && !trackingFailed && !diagnosticMode
 
     @android.annotation.TargetApi(34)
     private fun applyCaptureSources(sources: Int): Boolean {
@@ -296,7 +296,7 @@ class CursorAccessibilityService : AccessibilityService() {
         }
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        overlay = overlayFor(Display.DEFAULT_DISPLAY)?.view
+        if (!SamsungNativeCursor.available) overlay = overlayFor(Display.DEFAULT_DISPLAY)?.view
         val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
             addAction(nativeBypassAction)
             addAction(CursorDiagnostics.ACTION_BEGIN)
@@ -325,6 +325,17 @@ class CursorAccessibilityService : AccessibilityService() {
         }
     }
     private fun updateTracking(retry: Boolean = false) {
+        if (SamsungNativeCursor.available) {
+            captureJob?.cancel()
+            captureJob = null
+            deviceRecovery?.cancel()
+            deviceRecovery = null
+            CursorDiagnostics.requestedSources = 0
+            if (Build.VERSION.SDK_INT >= 34) applyCaptureSources(0)
+            hideAll()
+            stopGestures()
+            return
+        }
         if (Build.VERSION.SDK_INT < 34) {
             CursorRuntime.update("Mouse tracking requires Android 14 or newer")
             return
@@ -478,7 +489,7 @@ class CursorAccessibilityService : AccessibilityService() {
         overlays.values.forEach { runCatching { it.wm.removeViewImmediate(it.view) } }
         overlays.clear(); overlay=null
         runCatching{unregisterReceiver(receiver)}
-        CursorRuntime.update("Waiting for accessibility service")
+        if (!SamsungNativeCursor.available) CursorRuntime.update("Waiting for accessibility service")
         super.onDestroy()
     }
 }

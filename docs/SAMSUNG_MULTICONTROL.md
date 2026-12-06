@@ -1,81 +1,71 @@
 # Samsung Multi Control investigation
 
-## Physical result, 2026-12-06
+## The failure in 1.1.8 and 1.1.9
 
-SM-X840, Android 17, API 37. After the approved single reinstall, version
-1.1.9-stable-signing (versionCode 12) connected its accessibility service without
-a reboot. Cursor preferences were restored byte-for-byte and the original list
-of enabled accessibility services was preserved.
+SM-X840, Android 17 API 37. Accessibility capture can work after a reboot.
+After release, a PC round trip and reactivation, the service registers mouse
+source mask 8194 but receives no motion. Ordinary windows still receive Samsung
+Virtual Mouse events. Initial startup can fail the same way. The zero-mask reset
+in 1.1.8 did not solve this, and the signing-only 1.1.9 also failed physically.
 
-The actual cursor did **not** work. Samsung Virtual Mouse (device 13) delivered
-ordinary window motion while accessibility reported source mask 8194 and received
-zero motion events. This build does not fix startup or automatic recapture after
-PC handoff. Emulator success must not be presented as Samsung compatibility.
+Inspection of this tablet's installed `/system/framework/services.jar` confirms
+that MultiControlManagerService installs its own filter through
+WindowManagerInternal.setInputFilter. InputManagerService uninstalls the previous
+filter when replacing it. Public dumpsys reports that a filter is enabled but
+does not identify its owner at the moment of failure.
 
-The native-window safeguard now detects bypass even after earlier movement in
-the same capture epoch. Two fresh native samples, with no intervening captured
-mouse event, release capture and report failure. Stale registration-time events
-and a single native sample are ignored. This replaces the unverified native-bypass
-zero-mask retry. It only has evidence while the app's own window receives input;
-it is not a global passive observer or an automatic recapture fix.
+The public accessibility motion API consumes mouse events before ordinary input
+delivery, which also deprives Samsung handoff of input. Passive motion observing
+is a hidden test API protected by a signature-only permission on this device;
+MONITOR_INPUT is signature|recents. ADB cannot grant either to this app. No such
+permission, root, Shizuku or global accessibility reset was used.
 
-## Installed firmware, not just an older decompilation
+## Native pointer route in 1.2.0
 
-Inspection of `/system/framework/services.jar` from the connected tablet shows:
+The installed framework exposes
+`PointerIcon.semSetDefaultPointerIcon(int, PointerIcon)` with hidden-API flag
+`whitelist`, so ordinary apps can call the Samsung vendor API without bypassing
+Android's hidden-API restrictions. Android's standard SDK stubs omit this vendor
+extension, so the app discovers the public method at runtime.
 
-* `MultiControlManagerService.setInputFilter` passes its filter to
-  `WindowManagerInternal.setInputFilter`.
-* `InputManagerService.setInputFilter` uninstalls the previous filter before
-  installing the replacement. There is a single active filter slot.
-* Samsung's setter enforces
-  `com.sec.android.permission.USE_MULTI_CONTROL_MANAGER`, which this tablet
-  declares as `signature|privileged`.
+The Samsung window implementation checks the configured native default icon
+while resolving each window's mouse pointer. This lets CustomCursor supply the
+bitmap and hotspot without tracking pointer coordinates or intercepting events.
+Apps' explicit contextual pointers remain intact.
 
-This confirms that filter replacement exists on this firmware. The public
-`dumpsys input` output reports that a filter is enabled but does not identify its
-owner, so the exact active owner at the failure is not directly proven.
+A physical probe called the setter with TOOL_TYPE_MOUSE from ordinary app UID
+10510. No shell identity was adopted. The user confirmed a magenta circle outside
+CustomCursor and successful PC handoff, without a reboot. The probe restored the
+native default afterward. This is physical evidence for the native route, not an
+inference from emulator capture tests.
 
-## Public API and permission boundary
+The integrated backend:
 
-The public `AccessibilityService.onMotionEvent` API consumes registered sources
-before normal delivery. It cannot pass a mouse event back to Samsung's handoff
-logic. `setServiceInfo` changes the source mask but is not a public command to
-reinstall a displaced filter. Gesture capability is static service metadata, and
-the system can retain its injection feature even at source mask zero. Another
-enabled gesture-capable service on this device also keeps that feature required;
-removing only this app's gesture capability would not guarantee filter removal.
+* Renders the existing six shapes, colors, border, opacity and hotspots as a native icon.
+* Uses the foreground service to apply saved configuration and restore it after restart.
+* Restores the system default on Stop, then reapplies through Set Now.
+* Keeps accessibility mouse sources at zero on supported Samsung firmware.
+* Does not inject gestures, monitor global input or require accessibility permission.
+* Retains the old compatibility backend only on devices lacking the vendor API.
 
-The framework has a passive `setObservedMotionEventSources` method, but it is a
-hidden test API. On this tablet, its permission
-`android.permission.ACCESSIBILITY_MOTION_EVENT_OBSERVING` is `signature`.
-`MONITOR_INPUT` is `signature|recents`. Neither is an ADB-grantable development
-permission. The public input-device listener observes device changes, not motion.
-
-`Debug.dumpService` is public and `DUMP` can be granted through ADB, but this
-tablet's input diagnostic output does not expose usable pointer coordinates.
-Polling it is not a viable cursor backend. No diagnostic permission was granted.
-
-No root, Shizuku, hidden-API workaround, global accessibility reset, or change to
-another service was introduced. No supported public API solution meeting all
-constraints was found. Resolving this fully requires a supported Samsung/system
-integration or a change to the allowed architecture.
-
-Sources:
-
-* [Public mouse event API](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onMotionEvent(android.view.MotionEvent))
-* [Framework observer definition](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/accessibilityservice/AccessibilityServiceInfo.java)
-* [Observer permission enforcement](https://android.googlesource.com/platform/frameworks/base/+/ff8b0d46a53a8317b68f534ace4e43ee5b1538b3%5E%21/)
-* [Input diagnostics](https://developer.android.com/tools/dumpsys)
+Availability and semantics on other Samsung firmware versions remain unverified.
+The API is an OEM extension, not a portable Android SDK guarantee.
 
 ## Signing
 
-`CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64` stores the dedicated private key. The key
-is never checked in or uploaded as a build artifact. CI passes an explicit
-keystore path to Gradle and checks the generated APK against the public
-`signing-certificate.sha256` pin. A missing key or mismatched certificate stops
-publication. Both app and instrumentation use this same key.
+A dedicated private key is stored in CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64. CI passes
+an explicit keystore path to Gradle and checks the actual APK certificate against
+the public signing-certificate.sha256 pin. Missing or mismatched keys stop the
+build. Both app and test APKs use the same key.
 
-The former workflow's default keystore location was insufficient: a successful
-rerun produced a different certificate despite installing the secret. The
-explicit Gradle signing configuration and final APK certificate check address
-that observed failure.
+Two independently compiled 1.1.9 APKs had the pinned certificate. A normal
+`adb install -r` update on the tablet succeeded after the one approved reinstall,
+retaining preferences byte-for-byte and preserving the accessibility service list.
+The former default-path workflow had still produced a different certificate;
+explicit signing configuration and final certificate verification address that.
+
+## References
+
+* [Public motion API](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onMotionEvent(android.view.MotionEvent))
+* [Android pointer icons](https://developer.android.com/reference/android/view/PointerIcon)
+* [Observer permission enforcement](https://android.googlesource.com/platform/frameworks/base/+/ff8b0d46a53a8317b68f534ace4e43ee5b1538b3%5E%21/)

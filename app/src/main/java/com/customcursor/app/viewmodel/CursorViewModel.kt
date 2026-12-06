@@ -47,6 +47,10 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
             _config.update { it.copy(isEnabled = false) }
             val context = getApplication<Application>()
             context.stopService(Intent(context, CursorOverlayService::class.java))
+            if (com.customcursor.app.accessibility.SamsungNativeCursor.available) {
+                com.customcursor.app.accessibility.SamsungNativeCursor.clear(force = true)
+                com.customcursor.app.accessibility.CursorRuntime.update("Native pointer stopped")
+            }
         }
     }
     fun applyAndPersist() {
@@ -59,6 +63,9 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
             }
             _config.update { it.copy(isEnabled=true) }
             val ctx = getApplication<Application>()
+            val serviceIntent = Intent(ctx, CursorOverlayService::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(serviceIntent)
+            else ctx.startService(serviceIntent)
             ctx.sendBroadcast(Intent(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
                 putExtra(CursorOverlayService.EXTRA_CONFIG_SHAPE, cfg.shape.name)
                 putExtra(CursorOverlayService.EXTRA_CONFIG_SIZE, cfg.sizeDp)
