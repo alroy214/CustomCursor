@@ -12,6 +12,8 @@ permissions:
 jobs:
   lifecycle:
     runs-on: ubuntu-latest
+    env:
+      CUSTOMCURSOR_KEYSTORE_FILE: ${{ runner.temp }}/customcursor-signing/debug.keystore
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -38,10 +40,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Compile baseline and instrumentation
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64 }}
         run: |
+          bash scripts/install-signing-key.sh
           chmod +x gradlew
           rm -f local.properties
-          ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+          ./gradlew clean assembleDebug assembleDebugAndroidTest --no-daemon
           python3 -m venv .test-venv
           .test-venv/bin/pip install grpcio grpcio-tools
       - uses: reactivecircus/android-emulator-runner@v2

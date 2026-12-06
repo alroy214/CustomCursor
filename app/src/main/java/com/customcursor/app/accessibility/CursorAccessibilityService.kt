@@ -51,7 +51,8 @@ class CursorAccessibilityService : AccessibilityService() {
     private var lastDrawEpoch = -1L
     private var maskChangedAt = 0L
     private var deviceChangedWhileReleased = false
-    private var bypassRecoveryUsed = false
+    private var lastCapturedMouseAt = 0L
+    private var firstNativeBypassAt = 0L
     private val nativeBypassAction = "com.customcursor.app.NATIVE_MOUSE_BYPASS"
     private val knownMice = mutableSetOf<Int>()
     private val deviceListener = object : InputManager.InputDeviceListener {
@@ -111,6 +112,8 @@ class CursorAccessibilityService : AccessibilityService() {
     private fun resetEvidence() {
         captureEpoch++
         lastMove = null
+        lastCapturedMouseAt = 0L
+        firstNativeBypassAt = 0L
         lastDeviceId = null
         invalidRouteJob?.cancel()
         invalidRouteJob = null
@@ -209,12 +212,18 @@ class CursorAccessibilityService : AccessibilityService() {
             HandoffTrace.log("ACTION ${i.action} mask=$appliedSources enabled=${cfg.isEnabled}")
             when (i.action) {
                 nativeBypassAction -> {
+                    val eventTime = i.getLongExtra("eventTime", 0L)
                     if (wantsCapture() && appliedSources == InputDevice.SOURCE_MOUSE &&
-                        lastMove == null && !bypassRecoveryUsed &&
-                        android.os.SystemClock.uptimeMillis() - maskChangedAt > 700) {
-                        bypassRecoveryUsed = true
-                        HandoffTrace.log("NATIVE_BYPASS_CONFIRMED; attempting one full filter reset")
-                        rearmCapture("native mouse delivered while capture registered", fullReset = true)
+                        eventTime > maxOf(maskChangedAt, lastCapturedMouseAt) + 700) {
+                        // Ignore queued input around a registration change. Confirm two fresh
+                        // native samples, even if capture worked earlier in this epoch.
+                        if (firstNativeBypassAt == 0L || eventTime - firstNativeBypassAt > 2000) {
+                            firstNativeBypassAt = eventTime
+                            HandoffTrace.log("NATIVE_BYPASS_SUSPECT eventTime=$eventTime epoch=$captureEpoch")
+                        } else if (eventTime - firstNativeBypassAt >= 400) {
+                            HandoffTrace.log("NATIVE_BYPASS_CONFIRMED epoch=$captureEpoch; releasing capture, no unverified filter reset")
+                            failRouting("Mouse capture unavailable - normal pointer restored")
+                        }
                     }
                     return
                 }
@@ -326,7 +335,6 @@ class CursorAccessibilityService : AccessibilityService() {
             captureJob = null
             deviceRecovery?.cancel()
             deviceRecovery = null
-            bypassRecoveryUsed = false
             val mask = if (hasCaptured && parkingAllowed && !trackingFailed) parkedMask else 0
             var released = applyCaptureSources(mask)
             if (!released && mask != 0) {
@@ -392,6 +400,8 @@ class CursorAccessibilityService : AccessibilityService() {
         }
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE) || !wantsCapture() ||
             appliedSources != InputDevice.SOURCE_MOUSE) return
+        lastCapturedMouseAt = event.eventTime
+        firstNativeBypassAt = 0L
         val displayId = resolver.resolve(event)
         HandoffTrace.sample("ROUTED", event, "display=$displayId epoch=$captureEpoch")
         if (displayId == null || displays.getDisplay(displayId) == null) {
