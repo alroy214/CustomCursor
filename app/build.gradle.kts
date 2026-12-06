@@ -10,14 +10,26 @@ android {
         applicationId = "com.customcursor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.8-filter-reset"
+        versionCode = 12
+        versionName = "1.1.9-stable-signing"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    val permanentKeystore = System.getenv("CUSTOMCURSOR_KEYSTORE_FILE")
+    check(System.getenv("CI") != "true" || !permanentKeystore.isNullOrBlank()) {
+        "CI requires CUSTOMCURSOR_KEYSTORE_FILE; refusing an ephemeral signing key"
+    }
+    if (!permanentKeystore.isNullOrBlank()) {
+        signingConfigs.getByName("debug") {
+            storeFile = file(permanentKeystore)
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
     compileOptions {

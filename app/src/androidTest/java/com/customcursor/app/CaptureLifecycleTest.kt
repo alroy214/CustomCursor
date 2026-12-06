@@ -124,6 +124,36 @@ class CaptureLifecycleTest {
                 assertEquals("Cycle $cycle: stopped service should receive no mouse events", serviceBefore, CursorDiagnostics.receivedEvents)
                 Log.i("CaptureLifecycle", "Cycle $cycle RELEASE passed: native=${probe.hovers} lastNative=${probe.last}; " + snapshot())
             }
+            // The actual Samsung filter replacement cannot be reproduced by AOSP.
+            // Exercise the application's response to its private native-window evidence:
+            // capture previously worked, then fresh native events bypass it.
+            val beforeBypassCapture = CursorDiagnostics.receivedEvents
+            scenario.onActivity { ViewModelProvider(it)[CursorViewModel::class.java].applyAndPersist() }
+            waitFor("Bypass check: capture registered") { CursorRuntime.status.value.startsWith("Cursor ready") }
+            phase("CAPTURE_BYPASS")
+            waitFor("Bypass check: capture first worked") {
+                CursorDiagnostics.receivedEvents > beforeBypassCapture && CursorRuntime.status.value == "Cursor tracking"
+            }
+            Thread.sleep(1200)
+            fun signalNative(eventTime: Long) {
+                context.sendBroadcast(android.content.Intent("com.customcursor.app.NATIVE_MOUSE_BYPASS")
+                    .putExtra("eventTime", eventTime).setPackage(context.packageName))
+                instrumentation.waitForIdleSync()
+            }
+            signalNative(1L)
+            assertEquals("Queued old events must not release capture", InputDevice.SOURCE_MOUSE, CursorDiagnostics.appliedMask)
+            signalNative(android.os.SystemClock.uptimeMillis())
+            assertEquals("One native sample must not release capture", InputDevice.SOURCE_MOUSE, CursorDiagnostics.appliedMask)
+            Thread.sleep(550)
+            signalNative(android.os.SystemClock.uptimeMillis())
+            waitFor("Confirmed bypass releases capture without another mask reset") {
+                CursorDiagnostics.appliedMask == 0 && CursorRuntime.status.value == "Mouse capture unavailable - normal pointer restored"
+            }
+            assertNull("A failed capture must not retain a stale pointer", CursorRuntime.pointerPosition)
+            val nativeBeforeBypassRelease = probe.hovers
+            phase("RELEASE_BYPASS")
+            waitFor("Native input restored after bypass handling") { probe.hovers > nativeBeforeBypassRelease }
+            Log.i("CaptureLifecycle", "BYPASS fail-safe passed (simulated private signal, not Samsung filter replacement): " + snapshot())
             phase("DONE")
         } finally {
             phase("FINISHED")
