@@ -17,7 +17,23 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
       - run: chmod +x gradlew
       - run: rm -f local.properties
+      - name: Install permanent APK signing key
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$DEBUG_KEYSTORE_BASE64" ]]; then
+            echo "::error::Configure CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64 once in repository Actions secrets. Refusing to generate an incompatible APK."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
       - run: ./gradlew assembleDebug --no-daemon
+      - name: Verify APK signing certificate
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: CustomCursor-APK
