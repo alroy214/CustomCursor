@@ -29,7 +29,8 @@ internal object HandoffTrace {
     fun devices(context: Context, reason: String) {
         val manager = context.getSystemService(InputManager::class.java)
         val list = manager.inputDeviceIds.asSequence().mapNotNull { id -> manager.getInputDevice(id)?.let {
-            "id=$id name=${it.name} sources=0x${it.sources.toString(16)} virtual=${it.isVirtual} external=${it.isExternal}"
+            val external = if (Build.VERSION.SDK_INT >= 29) it.isExternal.toString() else "unknown"
+            "id=$id name=${it.name} sources=0x${it.sources.toString(16)} virtual=${it.isVirtual} external=$external"
         } }
         log("DEVICES $reason: ${list.joinToString(" | ")}")
     }
