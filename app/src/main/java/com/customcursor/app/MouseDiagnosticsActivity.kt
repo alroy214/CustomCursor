@@ -46,13 +46,16 @@ class MouseDiagnosticsActivity : ComponentActivity() {
             setPadding(0, 8, 0, 8); column.addView(this)
         }
         label("USB mouse check")
-        label("Move the mouse in the area below. Custom cursor capture is temporarily paused during this check.")
+        val nativePointer = com.customcursor.app.accessibility.SamsungNativeCursor.available
+        label(if (nativePointer) "Move the mouse in the area below. The native cursor stays active and normal mouse input is preserved."
+            else "Move the mouse in the area below. Custom cursor capture is temporarily paused during this check.")
         movement = label("Mouse movement: not received")
         val probe = object : View(this) {
             override fun onGenericMotionEvent(event: MotionEvent): Boolean { if (lifecycleTest?.isActive != true) record(event); return true }
             override fun onHoverEvent(event: MotionEvent): Boolean { if (lifecycleTest?.isActive != true) record(event); return true }
         }.apply { tag = "mouse-probe"; setBackgroundColor(Color.LTGRAY) }
         column.addView(probe, LinearLayout.LayoutParams(-1, (160 * density).toInt()))
+        if (!nativePointer) {
         lifecycleStatus = label("Keep moving a physical mouse inside this window during the 10-cycle test (about 45 seconds). Touch remains available. Leaving this screen cancels and releases capture.")
         lifecycleButton = Button(this).apply {
             text = "Test Capture Lifecycle"
@@ -77,6 +80,10 @@ class MouseDiagnosticsActivity : ComponentActivity() {
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         column.addView(answers)
+        } else {
+            overlayVisible = "Not applicable: native system pointer"
+            label("This mode changes the system pointer directly. No mouse capture or overlay test is needed.")
+        }
         column.addView(Button(this).apply {
             text = "Copy diagnostic report"
             setOnClickListener {

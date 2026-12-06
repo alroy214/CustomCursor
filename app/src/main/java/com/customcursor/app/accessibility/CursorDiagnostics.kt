@@ -41,7 +41,8 @@ internal object CursorDiagnostics {
         appendLine("Input devices:")
         InputDevice.getDeviceIds().forEach { id ->
             InputDevice.getDevice(id)?.let {
-                appendLine("  ${it.name}; sources=0x${it.sources.toString(16)}; external=${it.isExternal}; virtual=${it.isVirtual}; vendor=${it.vendorId}; product=${it.productId}")
+                val external = if (Build.VERSION.SDK_INT >= 29) it.isExternal.toString() else "unknown"
+                appendLine("  ${it.name}; sources=0x${it.sources.toString(16)}; external=$external; virtual=${it.isVirtual}; vendor=${it.vendorId}; product=${it.productId}")
             }
         }
     }

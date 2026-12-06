@@ -10,14 +10,26 @@ android {
         applicationId = "com.customcursor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.8-filter-reset"
+        versionCode = 16
+        versionName = "1.2.3-smart-transition"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    val permanentKeystore = System.getenv("CUSTOMCURSOR_KEYSTORE_FILE")
+    check(System.getenv("CI") != "true" || !permanentKeystore.isNullOrBlank()) {
+        "CI requires CUSTOMCURSOR_KEYSTORE_FILE; refusing an ephemeral signing key"
+    }
+    if (!permanentKeystore.isNullOrBlank()) {
+        signingConfigs.getByName("debug") {
+            storeFile = file(permanentKeystore)
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
     compileOptions {
@@ -29,6 +41,7 @@ android {
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
