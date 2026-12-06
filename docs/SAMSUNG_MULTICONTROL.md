@@ -90,6 +90,25 @@ not drive cursor movement or clicks. The old hover-based selection is absent.
 The app also resumes saved native configuration when reopened after its service
 has stopped.
 
+## Smart Transition, 1.2.3
+
+Audit before this change: immediate icon notifications, a last-configuration
+check and equal-effective-scale setter suppression already existed. Per-display
+PointerIcon caching and reversal hysteresis did not; crossings still rendered.
+
+The app now prepares all connected displays on configuration/topology/density
+changes. Each cache entry retains its bitmap, hotspot and native PointerIcon.
+Pixel-identical images with equal hotspots share the same entry, including
+across configuration changes. The applied entry is compared by identity before
+calling Samsung. Old entries are released without recycling bitmaps still held
+by the native icon. New duplicate temporary bitmaps are recycled immediately.
+
+The first ordinary crossing is immediate. Only a reversal within a 40 ms dwell
+is deferred; pending reversals are rechecked every 10 ms, subject to diagnostic
+read time. Returning to the applied display or an unknown/PC state discards the
+pending reversal. This limits churn rather than adding a delay to every crossing.
+Display listeners rebuild caches when a display is connected or reconfigured.
+
 ## Remaining boundary limitation
 
 The user confirmed that sizing and handoff work, but a fast crossing can still
@@ -100,9 +119,9 @@ provide an atomic per-display custom-image cache through the accessible Samsung
 setter. The app must not claim to eliminate this entirely.
 
 The requested external-screen multiplier is 1.0x-2.0x in 0.1 increments. Tablet
-size stays unchanged. Identical effective pixel scales reuse the same image and
-hotspot without an icon swap. Current 320/160 dpi displays match at 2.0x external
-magnification. Unknown states and PC handoff keep the last valid size.
+size stays unchanged. Unknown states and PC handoff keep the last valid size.
+Caching removes app-side rendering from crossings; it does not preload both
+images into Samsung's single global native slot or guarantee zero flicker.
 
 The API 35 emulator preflight failure in run 47597179964 was a Nexus Launcher ANR
 covering the application's input window, before capture began. The CI setup now
