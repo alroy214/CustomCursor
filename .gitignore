@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.test-venv/
+lifecycle-debug/
+*.keystore
+*.jks
+*.p12
