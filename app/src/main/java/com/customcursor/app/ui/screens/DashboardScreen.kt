@@ -161,6 +161,14 @@ fun DashboardScreen(vm: CursorViewModel) {
                 )
             }
 
+            if (nativePointer) SectionCard("External screen size  ${"%.1f".format(config.externalScale)}x") {
+                Slider(value = config.externalScale, onValueChange = vm::updateExternalScale,
+                    valueRange = 1f..2f, steps = 9,
+                    enabled = com.customcursor.app.accessibility.NativeDisplaySizing.permitted(ctx))
+                Text("Magnifies the cursor on DeX and other external screens. Tablet size stays unchanged.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+
             SectionCard("Colors") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -68,6 +68,22 @@ class SamsungNativeCursorTest {
         }
     }
 
+    @Test fun matchingPixelSizesHaveIdenticalImagesAndClickHotspots() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun densityContext(dpi: Int) = context.createConfigurationContext(
+            android.content.res.Configuration(context.resources.configuration).apply { densityDpi = dpi })
+        for (shape in CursorShape.entries) {
+            val config = CursorConfig(shape = shape)
+            val tablet = SamsungNativeCursor.render(densityContext(320), config)
+            val external = SamsungNativeCursor.render(densityContext(160), config, 2f)
+            assertTrue("${shape.name}: matching pixel sizes must not change the image", tablet.bitmap.sameAs(external.bitmap))
+            assertEquals(tablet.hotspotX, external.hotspotX, 0f)
+            assertEquals(tablet.hotspotY, external.hotspotY, 0f)
+            tablet.bitmap.recycle()
+            external.bitmap.recycle()
+        }
+    }
+
     @Test fun repeatedApplyStopAndServiceRestartNeverRequestMouseCapture() {
         assumeTrue("Physical Samsung native API required", SamsungNativeCursor.available)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
