@@ -11,7 +11,6 @@ import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import com.customcursor.app.model.CursorConfig
 import com.customcursor.app.model.CursorShape
-import com.customcursor.app.service.CursorOverlayService
 import com.customcursor.app.viewmodel.dataStore
 import androidx.datastore.preferences.core.*
 import kotlinx.coroutines.*
@@ -43,6 +42,7 @@ class CursorAccessibilityService : AccessibilityService() {
     private var parkingAllowed = true
     private var lastMove: Triple<Int, Float, Float>? = null
     private var captureEpoch = 0L
+    private var lastCaptureRequest: Long? = null
     private lateinit var inputManager: InputManager
     private var reportJob: Job? = null
     private var invalidRouteJob: Job? = null
@@ -257,25 +257,15 @@ class CursorAccessibilityService : AccessibilityService() {
                     return
                 }
             }
-            if (i.action==CursorOverlayService.ACTION_UPDATE_CONFIG) {
-                cfg=cfg.copy(
-                    shape=CursorShape.entries.find{it.name==i.getStringExtra(CursorOverlayService.EXTRA_CONFIG_SHAPE)}?:cfg.shape,
-                    sizeDp=i.getFloatExtra(CursorOverlayService.EXTRA_CONFIG_SIZE,cfg.sizeDp),
-                    fillColorArgb=i.getIntExtra(CursorOverlayService.EXTRA_FILL_COLOR,cfg.fillColorArgb),
-                    borderColorArgb=i.getIntExtra(CursorOverlayService.EXTRA_BORDER_COLOR,cfg.borderColorArgb),
-                    borderThicknessDp=i.getFloatExtra(CursorOverlayService.EXTRA_BORDER_THICK,cfg.borderThicknessDp),
-                    opacity=i.getFloatExtra(CursorOverlayService.EXTRA_OPACITY,cfg.opacity))
-                cfg = cfg.copy(isEnabled = true)
-                trackingFailed = false
-                routingError = null
-                overlays.values.forEach { it.view.updateConfig(cfg) }
-                updateTracking(retry = true)
-            }
+            // Legacy configuration broadcasts are deliberately ignored. DataStore
+            // is the only authority for enabled state and explicit apply requests.
+            // A broadcast queued by an earlier Apply must never undo Stop.
         }
     }
     override fun onServiceConnected() {
         super.onServiceConnected()
         appliedSources = null
+        lastCaptureRequest = null
         hasCaptured = false
         parkingAllowed = true
         resetEvidence()
@@ -297,8 +287,7 @@ class CursorAccessibilityService : AccessibilityService() {
         displays.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         if (!SamsungNativeCursor.available) overlay = overlayFor(Display.DEFAULT_DISPLAY)?.view
-        val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
-            addAction(nativeBypassAction)
+        val f=IntentFilter(nativeBypassAction).apply {
             addAction(CursorDiagnostics.ACTION_BEGIN)
             addAction(CursorDiagnostics.ACTION_END)
             addAction(CursorDiagnostics.ACTION_TEST_OVERLAY)
@@ -309,7 +298,15 @@ class CursorAccessibilityService : AccessibilityService() {
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver,f)
         scope.launch {
             dataStore.data.collect { preferences ->
-                HandoffTrace.log("PREF enabled=${preferences[booleanPreferencesKey("enabled")]}")
+                val request = preferences[longPreferencesKey("capture_request")] ?: 0L
+                val explicitApply = lastCaptureRequest != null && request != lastCaptureRequest &&
+                    preferences[booleanPreferencesKey("enabled")] == true
+                lastCaptureRequest = request
+                if (explicitApply) {
+                    trackingFailed = false
+                    routingError = null
+                }
+                HandoffTrace.log("PREF enabled=${preferences[booleanPreferencesKey("enabled")]} request=$request explicitApply=$explicitApply")
                 cfg = CursorConfig(
                     shape = CursorShape.entries.find { it.name == preferences[stringPreferencesKey("shape")] } ?: CursorShape.ARROW,
                     sizeDp = preferences[floatPreferencesKey("size")] ?: 32f,
@@ -320,7 +317,7 @@ class CursorAccessibilityService : AccessibilityService() {
                     isEnabled = preferences[booleanPreferencesKey("enabled")] ?: false
                 )
                 overlays.values.forEach { it.view.updateConfig(cfg) }
-                updateTracking()
+                updateTracking(retry = explicitApply)
             }
         }
     }

@@ -24,6 +24,7 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
     private val KEY_BORDER_THICK = floatPreferencesKey("border_thickness")
     private val KEY_OPACITY      = floatPreferencesKey("opacity")
     private val KEY_ENABLED      = booleanPreferencesKey("enabled")
+    private val KEY_CAPTURE_REQUEST = longPreferencesKey("capture_request")
     private val KEY_EXTERNAL_SCALE = floatPreferencesKey("external_scale")
     init { viewModelScope.launch { loadConfig() } }
     private suspend fun loadConfig() {
@@ -67,21 +68,17 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
                 p[KEY_FILL_COLOR]=cfg.fillColorArgb; p[KEY_BORDER_COLOR]=cfg.borderColorArgb
                 p[KEY_BORDER_THICK]=cfg.borderThicknessDp; p[KEY_OPACITY]=cfg.opacity; p[KEY_ENABLED]=true
                 p[KEY_EXTERNAL_SCALE]=cfg.externalScale
+                // Persist a new request atomically with the enabled state, even if
+                // the pointer settings are unchanged (explicit retry after failure).
+                p[KEY_CAPTURE_REQUEST]=(p[KEY_CAPTURE_REQUEST] ?: 0L) + 1L
             }
             _config.update { it.copy(isEnabled=true) }
             val ctx = getApplication<Application>()
             val serviceIntent = Intent(ctx, CursorOverlayService::class.java)
             if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(serviceIntent)
             else ctx.startService(serviceIntent)
-            ctx.sendBroadcast(Intent(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
-                putExtra(CursorOverlayService.EXTRA_CONFIG_SHAPE, cfg.shape.name)
-                putExtra(CursorOverlayService.EXTRA_CONFIG_SIZE, cfg.sizeDp)
-                putExtra(CursorOverlayService.EXTRA_FILL_COLOR, cfg.fillColorArgb)
-                putExtra(CursorOverlayService.EXTRA_BORDER_COLOR, cfg.borderColorArgb)
-                putExtra(CursorOverlayService.EXTRA_BORDER_THICK, cfg.borderThicknessDp)
-                putExtra(CursorOverlayService.EXTRA_OPACITY, cfg.opacity)
-                setPackage(ctx.packageName)
-            })
+            // DataStore is the single authority. Do not send an asynchronous
+            // configuration broadcast that could arrive after a later Stop.
         }
     }
 }
