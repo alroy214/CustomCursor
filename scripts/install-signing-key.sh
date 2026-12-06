@@ -6,7 +6,7 @@ if [[ -z "${DEBUG_KEYSTORE_BASE64:-}" ]]; then
   exit 1
 fi
 umask 077
-signing_file=${CUSTOMCURSOR_KEYSTORE_FILE:?An explicit signing path is required}
+signing_file=${CUSTOMCURSOR_KEYSTORE_FILE:-${RUNNER_TEMP:?An explicit signing path is required}/customcursor-signing/debug.keystore}
 mkdir -p "$(dirname "$signing_file")"
 printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$signing_file"
 unset DEBUG_KEYSTORE_BASE64
@@ -18,3 +18,6 @@ if [[ "$actual" != "$expected" ]]; then
   exit 1
 fi
 echo "Permanent signing certificate SHA-256: $actual"
+if [[ -n "${GITHUB_ENV:-}" ]]; then
+  printf 'CUSTOMCURSOR_KEYSTORE_FILE=%s\n' "$signing_file" >> "$GITHUB_ENV"
+fi

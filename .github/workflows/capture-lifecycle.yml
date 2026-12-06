@@ -12,8 +12,6 @@ permissions:
 jobs:
   lifecycle:
     runs-on: ubuntu-latest
-    env:
-      CUSTOMCURSOR_KEYSTORE_FILE: ${{ runner.temp }}/customcursor-signing/debug.keystore
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -39,11 +37,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Compile baseline and instrumentation
+      - name: Install permanent APK signing key
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64 }}
+        run: bash scripts/install-signing-key.sh
+      - name: Compile baseline and instrumentation
         run: |
-          bash scripts/install-signing-key.sh
           chmod +x gradlew
           rm -f local.properties
           ./gradlew clean assembleDebug assembleDebugAndroidTest --no-daemon
