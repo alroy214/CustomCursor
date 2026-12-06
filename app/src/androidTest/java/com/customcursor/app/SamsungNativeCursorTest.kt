@@ -27,6 +27,47 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class SamsungNativeCursorTest {
+    @Test fun transitionsUsePreparedIconsAndIdenticalImagesSkipSetter() {
+        assumeTrue("Physical Samsung native API required", SamsungNativeCursor.available)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val context = instrumentation.targetContext
+        val displays = context.getSystemService(DisplayManager::class.java).displays
+        assumeTrue("Two displays required", displays.size >= 2)
+        val tablet = displays.first { it.displayId == 0 }
+        val external = displays.first { it.displayId != 0 }
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
+            instrumentation.runOnMainSync {
+                val config = CursorConfig(shape = CursorShape.ARROW, externalScale = 1.3f)
+                SamsungNativeCursor.apply(context, config).getOrThrow()
+                val renders = SamsungNativeCursor.renderedImages
+                val setters = SamsungNativeCursor.setterCalls
+                repeat(10) {
+                    SamsungNativeCursor.selectDisplay(context, tablet.displayId).getOrThrow()
+                    SamsungNativeCursor.selectDisplay(context, external.displayId).getOrThrow()
+                }
+                assertEquals("Crossings must never render images", renders, SamsungNativeCursor.renderedImages)
+                assertTrue("Different sizes still switch native icons", SamsungNativeCursor.setterCalls > setters)
+                val ratio = context.createDisplayContext(tablet).resources.displayMetrics.density /
+                    context.createDisplayContext(external).resources.displayMetrics.density
+                assertTrue("Test requires supported matching multiplier", ratio in 1f..2f)
+                SamsungNativeCursor.apply(context, config.copy(externalScale = ratio)).getOrThrow()
+                val sharedRenders = SamsungNativeCursor.renderedImages
+                val sharedSetters = SamsungNativeCursor.setterCalls
+                repeat(10) {
+                    SamsungNativeCursor.selectDisplay(context, tablet.displayId).getOrThrow()
+                    SamsungNativeCursor.selectDisplay(context, external.displayId).getOrThrow()
+                }
+                assertEquals(sharedRenders, SamsungNativeCursor.renderedImages)
+                assertEquals("Identical pixels/hotspot must skip setter", sharedSetters, SamsungNativeCursor.setterCalls)
+            }
+        } finally {
+            scenario.onActivity { ViewModelProvider(it)[CursorViewModel::class.java].applyAndPersist() }
+            scenario.close()
+        }
+    }
+
     private fun waitFor(message: String, predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 15000
         while (!predicate() && SystemClock.uptimeMillis() < deadline) Thread.sleep(50)

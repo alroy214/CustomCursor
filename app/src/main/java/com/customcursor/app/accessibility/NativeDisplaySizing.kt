@@ -8,6 +8,7 @@ import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.Display
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -22,9 +23,7 @@ internal class NativeDisplaySizing(private val context: Context) {
 
     private var job: Job? = null
     private val refresh = Channel<Unit>(Channel.CONFLATED)
-    private var unregister: (() -> Unit)? = null
-
-    private fun listenForNativeIconChanges() {
+    private fun listenForNativeIconChanges(): (() -> Unit)? =
         runCatching {
             val manager = context.getSystemService(InputManager::class.java)
             val type = Class.forName("android.hardware.input.InputManager\$SemOnPointerIconChangedListener")
@@ -38,28 +37,43 @@ internal class NativeDisplaySizing(private val context: Context) {
             }
             InputManager::class.java.getMethod("semRegisterOnPointerIconChangedListener", type, Handler::class.java)
                 .invoke(manager, listener, Handler(Looper.getMainLooper()))
-            unregister = {
-                runCatching { InputManager::class.java.getMethod("semUnregisterOnPointerIconChangedListener", type).invoke(manager, listener) }
-            }
             HandoffTrace.log("NATIVE_SIZING immediate icon-change notifications enabled")
-        }.onFailure { HandoffTrace.log("NATIVE_SIZING polling fallback: ${it.cause?.message ?: it.message}") }
-    }
+            val unregister: () -> Unit = {
+                runCatching { InputManager::class.java.getMethod("semUnregisterOnPointerIconChangedListener", type).invoke(manager, listener) }
+                Unit
+            }
+            unregister
+        }.onFailure { HandoffTrace.log("NATIVE_SIZING polling fallback: ${it.cause?.message ?: it.message}") }.getOrNull()
 
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true || !permitted(context)) return
-        listenForNativeIconChanges()
+        val unregister = listenForNativeIconChanges()
+        val manager = context.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            private fun changed() {
+                SamsungNativeCursor.refreshDisplays(context)
+                refresh.trySend(Unit)
+            }
+            override fun onDisplayAdded(displayId: Int) = changed()
+            override fun onDisplayRemoved(displayId: Int) = changed()
+            override fun onDisplayChanged(displayId: Int) = changed()
+        }
+        manager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
         job = scope.launch(Dispatchers.IO) {
           try {
             var errorReported = false
+            val transition = NativeDisplayTransition()
             while (isActive && permitted(context)) {
                 val displays = context.getSystemService(DisplayManager::class.java).displays
                 if (displays.size <= 1) {
+                    transition.observe(Display.DEFAULT_DISPLAY, SystemClock.uptimeMillis())
                     withContext(Dispatchers.Main.immediate) { SamsungNativeCursor.selectDisplay(context, Display.DEFAULT_DISPLAY) }
                     withTimeoutOrNull(1000) { refresh.receive() }
                     continue
                 }
                 try {
-                    val displayId = NativePointerDisplayState.activeDisplay(readInputState())
+                    val observed = NativePointerDisplayState.activeDisplay(readInputState())
+                    val displayId = transition.observe(observed, SystemClock.uptimeMillis())
                     if (displayId != null) withContext(Dispatchers.Main.immediate) {
                         SamsungNativeCursor.selectDisplay(context, displayId).getOrThrow()
                     }
@@ -72,9 +86,12 @@ internal class NativeDisplaySizing(private val context: Context) {
                 }
                 // The system animates the pointer at its native rate. This only
                 // checks which display needs its bitmap, never pointer coordinates.
-                withTimeoutOrNull(100) { refresh.receive() }
+                withTimeoutOrNull(if (transition.pending) 10L else 100L) { refresh.receive() }
             }
-          } finally { unregister?.invoke(); unregister = null }
+          } finally {
+              unregister?.invoke()
+              manager.unregisterDisplayListener(listener)
+          }
         }
     }
 

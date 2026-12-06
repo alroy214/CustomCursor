@@ -23,12 +23,54 @@ internal object SamsungNativeCursor {
         private set
     private var applied: CursorConfig? = null
     private var selectedDisplayId = Display.DEFAULT_DISPLAY
-    private var appliedDensityDpi: Int? = null
-    private var appliedPixelScale: Float? = null
+    private data class DisplaySpec(val id: Int, val densityDpi: Int)
+    private data class CachedIcon(val image: Image, val icon: PointerIcon)
+    private var cacheConfig: CursorConfig? = null
+    private var cacheDisplays = emptyList<DisplaySpec>()
+    private var icons = emptyMap<Int, CachedIcon>()
+    private var appliedIcon: CachedIcon? = null
+    internal var renderedImages = 0
+        private set
+    internal var setterCalls = 0
+        private set
     @Volatile var appliedDisplayId: Int? = null
         private set
 
     internal data class Image(val bitmap: Bitmap, val hotspotX: Float, val hotspotY: Float)
+
+    fun refreshDisplays(context: Context) {
+        applied?.let { config -> apply(context, config).onFailure {
+            HandoffTrace.log("NATIVE_CACHE_UNAVAILABLE ${it.message}")
+        } }
+    }
+
+    // Called on the main thread. Build every connected display's icon before a
+    // crossing, and retain PointerIcon objects rather than only their bitmaps.
+    internal fun prepare(context: Context, config: CursorConfig) {
+        val displays = context.getSystemService(DisplayManager::class.java).displays.sortedBy { it.displayId }
+        val specs = displays.map { DisplaySpec(it.displayId,
+            context.createDisplayContext(it).resources.displayMetrics.densityDpi) }
+        if (cacheConfig == config && cacheDisplays == specs) return
+        val unique = mutableListOf<CachedIcon>()
+        val next = displays.associate { display ->
+            val target = context.createDisplayContext(display)
+            val scale = if (display.displayId == Display.DEFAULT_DISPLAY) 1f else config.externalScale.coerceIn(1f, 2f)
+            val image = render(target, config, scale)
+            renderedImages++
+            val identical = (unique + listOfNotNull(appliedIcon)).firstOrNull {
+                it.image.hotspotX == image.hotspotX && it.image.hotspotY == image.hotspotY &&
+                    it.image.bitmap.sameAs(image.bitmap)
+            }
+            val cached = identical ?: CachedIcon(image,
+                PointerIcon.create(image.bitmap, image.hotspotX, image.hotspotY)).also { unique.add(it) }
+            if (identical != null) image.bitmap.recycle()
+            display.displayId to cached
+        }
+        icons = next
+        cacheConfig = config
+        cacheDisplays = specs
+        HandoffTrace.log("NATIVE_CACHE prepared displays=${next.keys} unique=${next.values.distinct().size}")
+    }
 
     internal fun render(context: Context, config: CursorConfig, scale: Float = 1f): Image {
         val density = context.resources.displayMetrics.density
@@ -52,32 +94,20 @@ internal object SamsungNativeCursor {
 
     fun apply(context: Context, config: CursorConfig): Result<Unit> = runCatching {
         checkNotNull(setter) { "Samsung native pointer API unavailable" }
-        val displays = context.getSystemService(DisplayManager::class.java)
-        val display = displays.getDisplay(selectedDisplayId) ?: displays.getDisplay(Display.DEFAULT_DISPLAY)
-        val targetId = display?.displayId ?: Display.DEFAULT_DISPLAY
-        val targetContext = if (display != null) context.createDisplayContext(display) else context
-        val densityDpi = targetContext.resources.displayMetrics.densityDpi
-        if (active && applied == config && appliedDisplayId == targetId && appliedDensityDpi == densityDpi) return@runCatching
-        val scale = if (targetId == Display.DEFAULT_DISPLAY) 1f else config.externalScale.coerceIn(1f, 2f)
-        val pixelScale = targetContext.resources.displayMetrics.density * scale
-        val sameAppearance = applied?.copy(externalScale = config.externalScale) == config
-        if (active && sameAppearance && appliedPixelScale == pixelScale) {
-            // Identical pixels and hotspot across displays need no global icon swap.
-            applied = config
-            appliedDisplayId = targetId
-            appliedDensityDpi = densityDpi
-            HandoffTrace.log("NATIVE_SHARED_IMAGE display=$targetId scale=$scale; no icon swap")
-            return@runCatching
+        prepare(context, config)
+        val targetId = selectedDisplayId.takeIf { icons.containsKey(it) } ?: Display.DEFAULT_DISPLAY
+        val cached = checkNotNull(icons[targetId]) { "No display available for native pointer" }
+        if (!active || appliedIcon !== cached) {
+            setter.invoke(null, MotionEvent.TOOL_TYPE_MOUSE, cached.icon)
+            setterCalls++
+            HandoffTrace.log("NATIVE_APPLIED display=$targetId cached=true shape=${config.shape} size=${config.sizeDp}; input capture disabled")
+        } else if (appliedDisplayId != targetId) {
+            HandoffTrace.log("NATIVE_SHARED_IMAGE display=$targetId; no icon swap")
         }
-        val image = render(targetContext, config, scale)
-        val icon = PointerIcon.create(image.bitmap, image.hotspotX, image.hotspotY)
-        setter.invoke(null, MotionEvent.TOOL_TYPE_MOUSE, icon)
         active = true
         applied = config
         appliedDisplayId = targetId
-        appliedDensityDpi = densityDpi
-        appliedPixelScale = pixelScale
-        HandoffTrace.log("NATIVE_APPLIED display=$targetId density=${targetContext.resources.displayMetrics.density} scale=$scale shape=${config.shape} size=${config.sizeDp} hotspot=${image.hotspotX},${image.hotspotY}; input capture disabled")
+        appliedIcon = cached
     }
 
     fun selectDisplay(context: Context, displayId: Int): Result<Unit> {
@@ -95,8 +125,10 @@ internal object SamsungNativeCursor {
         active = false
         applied = null
         appliedDisplayId = null
-        appliedDensityDpi = null
-        appliedPixelScale = null
+        appliedIcon = null
+        icons = emptyMap()
+        cacheConfig = null
+        cacheDisplays = emptyList()
         HandoffTrace.log("NATIVE_STOPPED; system default restored")
     }
 }
