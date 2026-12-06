@@ -255,6 +255,9 @@ fun DashboardScreen(vm: CursorViewModel) {
                 Text(cursorStatus, style = MaterialTheme.typography.bodyMedium)
                 Text(if (nativePointer) "Uses the system pointer. Clicks, scrolling and Multi Control keep their normal behavior."
                     else "Accessibility mode: clicks and wheel movement use touch gestures. Right click uses a long press.", style = MaterialTheme.typography.bodySmall)
+                if (nativePointer && !com.customcursor.app.accessibility.NativeDisplaySizing.permitted(ctx)) {
+                    Text("Automatic sizing across screens needs one-time computer setup.", style = MaterialTheme.typography.bodySmall)
+                }
                 TextButton(onClick = { vm.stopCursor(); applied = false }) { Text("Stop cursor") }
                 OutlinedButton(onClick = { ctx.startActivity(Intent(ctx, MouseDiagnosticsActivity::class.java)) }) { Text("Check USB mouse") }
                 SectionCard("Multi Control trace") {

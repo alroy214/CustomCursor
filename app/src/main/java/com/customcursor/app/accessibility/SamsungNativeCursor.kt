@@ -3,6 +3,8 @@ package com.customcursor.app.accessibility
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.view.MotionEvent
 import android.view.PointerIcon
 import com.customcursor.app.model.CursorConfig
@@ -20,6 +22,10 @@ internal object SamsungNativeCursor {
     @Volatile var active = false
         private set
     private var applied: CursorConfig? = null
+    private var selectedDisplayId = Display.DEFAULT_DISPLAY
+    private var appliedDensityDpi: Int? = null
+    @Volatile var appliedDisplayId: Int? = null
+        private set
 
     internal data class Image(val bitmap: Bitmap, val hotspotX: Float, val hotspotY: Float)
 
@@ -43,13 +49,29 @@ internal object SamsungNativeCursor {
 
     fun apply(context: Context, config: CursorConfig): Result<Unit> = runCatching {
         checkNotNull(setter) { "Samsung native pointer API unavailable" }
-        if (active && applied == config) return@runCatching
-        val image = render(context, config)
+        val displays = context.getSystemService(DisplayManager::class.java)
+        val display = displays.getDisplay(selectedDisplayId) ?: displays.getDisplay(Display.DEFAULT_DISPLAY)
+        val targetId = display?.displayId ?: Display.DEFAULT_DISPLAY
+        val targetContext = if (display != null) context.createDisplayContext(display) else context
+        val densityDpi = targetContext.resources.displayMetrics.densityDpi
+        if (active && applied == config && appliedDisplayId == targetId && appliedDensityDpi == densityDpi) return@runCatching
+        val image = render(targetContext, config)
         val icon = PointerIcon.create(image.bitmap, image.hotspotX, image.hotspotY)
         setter.invoke(null, MotionEvent.TOOL_TYPE_MOUSE, icon)
         active = true
         applied = config
-        HandoffTrace.log("NATIVE_APPLIED shape=${config.shape} size=${config.sizeDp} hotspot=${image.hotspotX},${image.hotspotY}; input capture disabled")
+        appliedDisplayId = targetId
+        appliedDensityDpi = densityDpi
+        HandoffTrace.log("NATIVE_APPLIED display=$targetId density=${targetContext.resources.displayMetrics.density} shape=${config.shape} size=${config.sizeDp} hotspot=${image.hotspotX},${image.hotspotY}; input capture disabled")
+    }
+
+    fun selectDisplay(context: Context, displayId: Int): Result<Unit> {
+        if (!available || displayId < 0) return Result.success(Unit)
+        if (context.getSystemService(DisplayManager::class.java).getDisplay(displayId) == null) return Result.success(Unit)
+        if (selectedDisplayId != displayId) HandoffTrace.log("NATIVE_DISPLAY $selectedDisplayId -> $displayId (system pointer state)")
+        selectedDisplayId = displayId
+        val config = applied
+        return if (active && config != null) apply(context, config) else Result.success(Unit)
     }
 
     fun clear(force: Boolean = false): Result<Unit> = runCatching {
@@ -57,6 +79,8 @@ internal object SamsungNativeCursor {
         setter?.invoke(null, MotionEvent.TOOL_TYPE_MOUSE, null)
         active = false
         applied = null
+        appliedDisplayId = null
+        appliedDensityDpi = null
         HandoffTrace.log("NATIVE_STOPPED; system default restored")
     }
 }

@@ -7,6 +7,7 @@ import androidx.core.app.NotificationCompat
 import com.customcursor.app.MainActivity
 import com.customcursor.app.accessibility.CursorRuntime
 import com.customcursor.app.accessibility.SamsungNativeCursor
+import com.customcursor.app.accessibility.NativeDisplaySizing
 import com.customcursor.app.model.CursorConfig
 import com.customcursor.app.model.CursorShape
 import com.customcursor.app.viewmodel.dataStore
@@ -15,6 +16,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 class CursorOverlayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val displaySizing by lazy { NativeDisplaySizing(this) }
     companion object {
         const val CHANNEL_ID="cursor_overlay_channel"; const val NOTIF_ID=1001
         const val ACTION_UPDATE_CONFIG="com.customcursor.app.ACTION_UPDATE_CONFIG"
@@ -54,10 +56,14 @@ class CursorOverlayService : Service() {
                 SamsungNativeCursor.apply(this@CursorOverlayService, config).fold(
                     onSuccess = { CursorRuntime.update("Native pointer configured - normal mouse controls preserved") },
                     onFailure = { CursorRuntime.update("Could not apply native pointer: ${it.cause?.message ?: it.message}") })
+                displaySizing.start(scope)
             }
         }
     }
-    override fun onStartCommand(i: Intent?, f: Int, s: Int)=START_STICKY
+    override fun onStartCommand(i: Intent?, f: Int, s: Int): Int {
+        if (SamsungNativeCursor.available) displaySizing.start(scope)
+        return START_STICKY
+    }
     override fun onBind(i: Intent?): IBinder?=null
     override fun onDestroy() {
         scope.cancel()
