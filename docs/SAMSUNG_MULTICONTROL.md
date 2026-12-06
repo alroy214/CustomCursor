@@ -69,3 +69,23 @@ explicit signing configuration and final certificate verification address that.
 * [Public motion API](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onMotionEvent(android.view.MotionEvent))
 * [Android pointer icons](https://developer.android.com/reference/android/view/PointerIcon)
 * [Observer permission enforcement](https://android.googlesource.com/platform/frameworks/base/+/ff8b0d46a53a8317b68f534ace4e43ee5b1538b3%5E%21/)
+
+## Automatic size matching, 1.2.2
+
+The tablet reports 320 dpi and the current DeX display reports 160 dpi. Sending
+the same pixel bitmap to both makes DeX's logical cursor too large. A passive
+accessibility-hover experiment was not reliable and was removed.
+
+A 45-second read-only input-diagnostic recording contained 120 snapshots. It
+followed the actual visible mouse controller between display 0 and display 7,
+including empty desktop space and the hidden-pointer state while on the PC.
+The integrated reader uses public Debug.dumpService with the DUMP development
+permission, granted once only after user approval. Raw dumps remain in memory
+and are discarded after extracting a single unambiguous visible mouse display.
+The permission is not needed for basic native pointer customization.
+
+Native images are rendered with that display's context and density. Hidden,
+unknown and ambiguous controller states do not guess a new display. Polling does
+not drive cursor movement or clicks. The old hover-based selection is absent.
+The app also resumes saved native configuration when reopened after its service
+has stopped.

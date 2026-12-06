@@ -43,3 +43,26 @@ artifact. Set `CUSTOMCURSOR_KEYSTORE_FILE` for local builds with the same key.
 The emulator workflow tests real hardware-emulated mouse input on API 35 and 37.
 Samsung native behavior is verified separately on the physical tablet.
 Diagnostics and the handoff trace remain available; nothing is sent automatically.
+
+## Optional automatic display sizing
+
+The Samsung native setter supplies one bitmap globally. The tablet and DeX can
+have different densities, so automatic sizing needs to know which display holds
+the real mouse pointer. A one-time computer setup can grant read-only diagnostic
+access:
+
+```sh
+adb shell pm grant com.customcursor.app android.permission.DUMP
+```
+
+After granting it, open the app and apply the pointer. The grant persists across
+ordinary updates and reboots. It can be revoked with `pm revoke` using the same
+package and permission. Root and Shizuku are not involved.
+
+The app reads the input service's visible mouse-controller display ID through
+Android's public `Debug.dumpService` API. It does not capture, inject or reposition
+input, and it does not save or transmit raw diagnostic output. Unknown, hidden or
+ambiguous pointer state retains the previous size. The system continues to draw
+and move the cursor at its native rate; the app only updates the image when the
+active display or its density changes. This diagnostic format is firmware
+specific and has been checked on the SM-X840 Android 17 firmware.

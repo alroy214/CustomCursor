@@ -34,6 +34,10 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
             borderThicknessDp=p[KEY_BORDER_THICK]?:2f, opacity=p[KEY_OPACITY]?:1f,
             isEnabled=p[KEY_ENABLED]?:false
         ) }
+        if (com.customcursor.app.accessibility.SamsungNativeCursor.available && _config.value.isEnabled) {
+            val context = getApplication<Application>()
+            context.startForegroundService(Intent(context, CursorOverlayService::class.java))
+        }
     }
     fun updateShape(s: CursorShape)    = _config.update { it.copy(shape=s) }
     fun updateSize(s: Float)           = _config.update { it.copy(sizeDp=s) }

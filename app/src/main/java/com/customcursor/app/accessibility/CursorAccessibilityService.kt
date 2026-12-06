@@ -471,7 +471,7 @@ class CursorAccessibilityService : AccessibilityService() {
         }
         // Tracking is confirmed only when a fresh movement has drawn.
     }
-    override fun onAccessibilityEvent(e: AccessibilityEvent?){}
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt(){HandoffTrace.log("INTERRUPT");hideAll()}
     override fun onDestroy(){
         HandoffTrace.log("DESTROY epoch=$captureEpoch mask=$appliedSources")

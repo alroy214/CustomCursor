@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
+import android.hardware.display.DisplayManager
 import android.view.accessibility.AccessibilityManager
 import android.accessibilityservice.AccessibilityServiceInfo
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -48,6 +49,21 @@ class SamsungNativeCursorTest {
             assertTrue(shape.name, (0 until image.bitmap.height).all { y ->
                 Color.alpha(image.bitmap.getPixel(0, y)) == 0 &&
                     Color.alpha(image.bitmap.getPixel(image.bitmap.width - 1, y)) == 0 })
+            image.bitmap.recycle()
+        }
+    }
+
+    @Test fun nativeImagesFollowEachDisplayDensity() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val displays = context.getSystemService(DisplayManager::class.java).displays
+        for (display in displays) {
+            val target = context.createDisplayContext(display)
+            val image = SamsungNativeCursor.render(target, CursorConfig(shape = CursorShape.CIRCLE, sizeDp = 32f))
+            val density = target.resources.displayMetrics.density
+            val margin = kotlin.math.ceil(kotlin.math.max(2f, 2f * density * 2f + 2f))
+            assertEquals("Display ${display.displayId} uses its own density",
+                kotlin.math.ceil(32f * density + margin * 2).toInt(), image.bitmap.width)
+            assertEquals(image.bitmap.width / 2f, image.hotspotX, 1f)
             image.bitmap.recycle()
         }
     }
