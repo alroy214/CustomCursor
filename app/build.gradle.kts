@@ -10,8 +10,8 @@ android {
         applicationId = "com.customcursor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.1.7-handoff-recovery"
+        versionCode = 11
+        versionName = "1.1.8-filter-reset"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

@@ -50,6 +50,9 @@ class CursorAccessibilityService : AccessibilityService() {
     private var lastDeviceId: Int? = null
     private var lastDrawEpoch = -1L
     private var maskChangedAt = 0L
+    private var deviceChangedWhileReleased = false
+    private var bypassRecoveryUsed = false
+    private val nativeBypassAction = "com.customcursor.app.NATIVE_MOUSE_BYPASS"
     private val knownMice = mutableSetOf<Int>()
     private val deviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(id: Int) = deviceChanged("ADDED", id)
@@ -63,14 +66,20 @@ class CursorAccessibilityService : AccessibilityService() {
         if (mouseNow) knownMice.add(id) else knownMice.remove(id)
         HandoffTrace.log("DEVICE $kind id=$id mouseBefore=$mouseBefore mouseNow=$mouseNow name=${device?.name} epoch=$captureEpoch")
         HandoffTrace.devices(this, kind)
-        if ((!mouseBefore && !mouseNow) || !wantsCapture() || gestures?.inProgress == true) return
+        if (!mouseBefore && !mouseNow) return
+        if (!wantsCapture()) {
+            deviceChangedWhileReleased = true
+            HandoffTrace.log("RELEASED_DEVICE_CHANGE id=$id; full reset required on next capture")
+            return
+        }
+        if (gestures?.inProgress == true) return
         deviceRecovery?.cancel()
         deviceRecovery = scope.launch {
             delay(180)
             if (wantsCapture() && gestures?.inProgress != true) rearmCapture("device $kind $id")
         }
     }
-    private fun rearmCapture(reason: String) {
+    private fun rearmCapture(reason: String, fullReset: Boolean = false) {
         HandoffTrace.log("REARM $reason epoch=$captureEpoch")
         if (!wantsCapture() || gestures?.inProgress == true) return
         captureJob?.cancel()
@@ -78,7 +87,7 @@ class CursorAccessibilityService : AccessibilityService() {
         hideAll()
         stopGestures()
         resetEvidence()
-        val mask = if (parkingAllowed) parkedMask else 0
+        val mask = if (parkingAllowed && !fullReset) parkedMask else 0
         if (!applyCaptureSources(mask)) { failRouting("Cannot release for recovery"); return }
         updateTracking()
     }
@@ -199,6 +208,16 @@ class CursorAccessibilityService : AccessibilityService() {
         override fun onReceive(ctx: Context, i: Intent) {
             HandoffTrace.log("ACTION ${i.action} mask=$appliedSources enabled=${cfg.isEnabled}")
             when (i.action) {
+                nativeBypassAction -> {
+                    if (wantsCapture() && appliedSources == InputDevice.SOURCE_MOUSE &&
+                        lastMove == null && !bypassRecoveryUsed &&
+                        android.os.SystemClock.uptimeMillis() - maskChangedAt > 700) {
+                        bypassRecoveryUsed = true
+                        HandoffTrace.log("NATIVE_BYPASS_CONFIRMED; attempting one full filter reset")
+                        rearmCapture("native mouse delivered while capture registered", fullReset = true)
+                    }
+                    return
+                }
                 CursorDiagnostics.ACTION_ARM_LIFECYCLE -> {
                     diagnosticMode = false
                     lifecycleWatchdog?.cancel()
@@ -269,6 +288,7 @@ class CursorAccessibilityService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         overlay = overlayFor(Display.DEFAULT_DISPLAY)?.view
         val f=IntentFilter(CursorOverlayService.ACTION_UPDATE_CONFIG).apply {
+            addAction(nativeBypassAction)
             addAction(CursorDiagnostics.ACTION_BEGIN)
             addAction(CursorDiagnostics.ACTION_END)
             addAction(CursorDiagnostics.ACTION_TEST_OVERLAY)
@@ -306,6 +326,7 @@ class CursorAccessibilityService : AccessibilityService() {
             captureJob = null
             deviceRecovery?.cancel()
             deviceRecovery = null
+            bypassRecoveryUsed = false
             val mask = if (hasCaptured && parkingAllowed && !trackingFailed) parkedMask else 0
             var released = applyCaptureSources(mask)
             if (!released && mask != 0) {
@@ -325,17 +346,27 @@ class CursorAccessibilityService : AccessibilityService() {
         }
         if (appliedSources == InputDevice.SOURCE_MOUSE) {
             if (retry && lastMove == null && android.os.SystemClock.uptimeMillis() - maskChangedAt > 1200) {
-                rearmCapture("explicit retry without movement")
+                rearmCapture("explicit retry without movement", fullReset = true)
                 return
             }
             if (lastMove == null) CursorRuntime.update("Cursor ready - move your mouse (not yet verified)")
             return
         }
         if (captureJob != null) return
+        val fullReset = deviceChangedWhileReleased
+        if (fullReset) {
+            HandoffTrace.log("HANDOFF_RESET: mouse changed during release; dropping generic source mask to zero")
+            if (!applyCaptureSources(0)) {
+                failRouting("Cannot reset mouse capture")
+                return
+            }
+            deviceChangedWhileReleased = false
+        }
         CursorRuntime.update("Starting mouse capture")
         captureJob = scope.launch {
-            // Separate the disable and enable transactions on One UI.
-            delay(350)
+            // A zero-mask transition can rebuild the generic input feature in AOSP.
+            // Give the system transaction time to settle before requesting mouse again.
+            delay(if (fullReset || appliedSources == 0) 700L else 350L)
             captureJob = null
             if (!wantsCapture()) return@launch
             resetEvidence()
