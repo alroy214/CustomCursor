@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.customcursor.app.accessibility.CursorAccessibilityService
 import com.customcursor.app.accessibility.CursorRuntime
+import com.customcursor.app.accessibility.SamsungNativeCursor
 import com.customcursor.app.MouseDiagnosticsActivity
 import com.customcursor.app.model.CursorShape
 import com.customcursor.app.service.CursorOverlayService
@@ -41,6 +42,7 @@ import com.customcursor.app.viewmodel.CursorViewModel
 fun DashboardScreen(vm: CursorViewModel) {
     val config by vm.config.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    val nativePointer = remember { SamsungNativeCursor.available }
     val cursorStatus by CursorRuntime.status.collectAsStateWithLifecycle()
     var serviceOn by remember(ctx) { mutableStateOf(isAccOn(ctx)) }
     LifecycleResumeEffect(ctx) {
@@ -71,7 +73,7 @@ fun DashboardScreen(vm: CursorViewModel) {
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 actions = {
-                    IconButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                    if (!nativePointer) IconButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                         Icon(Icons.Outlined.Tune, contentDescription = null, tint = NeonCyan)
                     }
                 }
@@ -86,7 +88,7 @@ fun DashboardScreen(vm: CursorViewModel) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            val statusBrush = if (serviceOn)
+            val statusBrush = if (nativePointer || serviceOn)
                 Brush.horizontalGradient(listOf(Color(0xFF1B5E20), Color(0xFF2E7D32)))
             else
                 Brush.horizontalGradient(listOf(Color(0xFF4A148C), Color(0xFF6A1B9A)))
@@ -96,19 +98,19 @@ fun DashboardScreen(vm: CursorViewModel) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(statusBrush)
-                    .clickable(enabled = !serviceOn) { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    .clickable(enabled = !nativePointer && !serviceOn) { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                     .padding(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = if (serviceOn) Icons.Filled.CheckCircle else Icons.Outlined.Tune,
+                        imageVector = if (nativePointer || serviceOn) Icons.Filled.CheckCircle else Icons.Outlined.Tune,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = if (serviceOn) "Service: Active" else "Service: Off - Tap to enable",
+                        text = if (nativePointer) "System pointer mode" else if (serviceOn) "Service: Active" else "Service: Off - Tap to enable",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.bodyMedium
@@ -226,14 +228,9 @@ fun DashboardScreen(vm: CursorViewModel) {
             }
 
             Button(
-                enabled = serviceOn && android.os.Build.VERSION.SDK_INT >= 34,
+                enabled = nativePointer || (serviceOn && android.os.Build.VERSION.SDK_INT >= 34),
                 onClick = {
                     vm.applyAndPersist()
-                    val serviceIntent = Intent(ctx, CursorOverlayService::class.java)
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O)
-                        ctx.startForegroundService(serviceIntent)
-                    else
-                        ctx.startService(serviceIntent)
                     applied = true
                 },
                 modifier = Modifier.fillMaxWidth().height(60.dp).scale(scale),
@@ -254,9 +251,10 @@ fun DashboardScreen(vm: CursorViewModel) {
                 )
             }
 
-            if (serviceOn) {
+            if (nativePointer || serviceOn) {
                 Text(cursorStatus, style = MaterialTheme.typography.bodyMedium)
-                Text("Accessibility mode: clicks and wheel movement use touch gestures. Right click uses a long press.", style = MaterialTheme.typography.bodySmall)
+                Text(if (nativePointer) "Uses the system pointer. Clicks, scrolling and Multi Control keep their normal behavior."
+                    else "Accessibility mode: clicks and wheel movement use touch gestures. Right click uses a long press.", style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = { vm.stopCursor(); applied = false }) { Text("Stop cursor") }
                 OutlinedButton(onClick = { ctx.startActivity(Intent(ctx, MouseDiagnosticsActivity::class.java)) }) { Text("Check USB mouse") }
                 SectionCard("Multi Control trace") {

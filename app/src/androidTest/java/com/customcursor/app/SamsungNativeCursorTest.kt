@@ -1,0 +1,94 @@
+package com.customcursor.app
+
+import android.app.UiAutomation
+import android.content.Intent
+import android.graphics.Color
+import android.os.Build
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityManager
+import android.accessibilityservice.AccessibilityServiceInfo
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import com.customcursor.app.accessibility.CursorDiagnostics
+import com.customcursor.app.accessibility.CursorRuntime
+import com.customcursor.app.accessibility.SamsungNativeCursor
+import com.customcursor.app.model.CursorConfig
+import com.customcursor.app.model.CursorShape
+import com.customcursor.app.service.CursorOverlayService
+import com.customcursor.app.viewmodel.CursorViewModel
+import com.customcursor.app.viewmodel.dataStore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class SamsungNativeCursorTest {
+    private fun waitFor(message: String, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15000
+        while (!predicate() && SystemClock.uptimeMillis() < deadline) Thread.sleep(50)
+        assertTrue("$message: ${CursorRuntime.status.value}", predicate())
+    }
+
+    @Test fun allShapesHaveVisiblePixelsAndValidNativeHotspots() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (shape in CursorShape.entries) {
+            val image = SamsungNativeCursor.render(context, CursorConfig(shape = shape))
+            assertTrue(shape.name, image.hotspotX >= 0 && image.hotspotX < image.bitmap.width)
+            assertTrue(shape.name, image.hotspotY >= 0 && image.hotspotY < image.bitmap.height)
+            val pixels = IntArray(image.bitmap.width * image.bitmap.height)
+            image.bitmap.getPixels(pixels, 0, image.bitmap.width, 0, 0, image.bitmap.width, image.bitmap.height)
+            assertTrue("${shape.name} must draw visible pixels", pixels.count { Color.alpha(it) > 0 } > 20)
+            // Padding must contain the stroke rather than clipping its outside edge.
+            assertTrue(shape.name, (0 until image.bitmap.width).all { x ->
+                Color.alpha(image.bitmap.getPixel(x, 0)) == 0 &&
+                    Color.alpha(image.bitmap.getPixel(x, image.bitmap.height - 1)) == 0 })
+            assertTrue(shape.name, (0 until image.bitmap.height).all { y ->
+                Color.alpha(image.bitmap.getPixel(0, y)) == 0 &&
+                    Color.alpha(image.bitmap.getPixel(image.bitmap.width - 1, y)) == 0 })
+            image.bitmap.recycle()
+        }
+    }
+
+    @Test fun repeatedApplyStopAndServiceRestartNeverRequestMouseCapture() {
+        assumeTrue("Physical Samsung native API required", SamsungNativeCursor.available)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val context = instrumentation.targetContext
+        val original = runBlocking { context.dataStore.data.first() }
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
+            for (shape in CursorShape.entries) {
+                scenario.onActivity { activity ->
+                    ViewModelProvider(activity)[CursorViewModel::class.java].apply {
+                        updateShape(shape)
+                        applyAndPersist()
+                    }
+                }
+                waitFor("Native ${shape.name} applied") { SamsungNativeCursor.active && CursorRuntime.status.value.startsWith("Native pointer configured") }
+                assertEquals(0, CursorDiagnostics.requestedSources)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val info = context.getSystemService(AccessibilityManager::class.java)
+                        .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                        .firstOrNull { it.resolveInfo.serviceInfo.packageName == context.packageName }
+                    assertTrue("Native mode must not request mouse sources", info == null || info.motionEventSources == 0)
+                }
+                scenario.onActivity { ViewModelProvider(it)[CursorViewModel::class.java].stopCursor() }
+                waitFor("Native pointer stopped") { !SamsungNativeCursor.active && CursorRuntime.status.value == "Native pointer stopped" }
+            }
+            android.util.Log.i("NativePointerProbe", "NATIVE_LIFECYCLE_PASSED all six shapes apply/stop; requestedSources=0")
+        } finally {
+            runBlocking { context.dataStore.updateData { original } }
+            if (original[booleanPreferencesKey("enabled")] == true) {
+                context.startForegroundService(Intent(context, CursorOverlayService::class.java))
+                waitFor("Original enabled native cursor restored") { SamsungNativeCursor.active }
+            } else {
+                context.stopService(Intent(context, CursorOverlayService::class.java))
+                SamsungNativeCursor.clear(force = true)
+            }
+            scenario.close()
+        }
+    }
+}

@@ -40,7 +40,7 @@ internal object HandoffTrace {
                 .getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                 .firstOrNull { it.resolveInfo.serviceInfo.packageName == context.packageName }?.motionEventSources
         }.getOrNull() else null
-        return "connected=${CursorDiagnostics.connected} requested=${CursorDiagnostics.requestedSources} mask=${CursorDiagnostics.appliedMask} reported=$reported raw=${CursorDiagnostics.receivedEvents} moves=${CursorDiagnostics.acceptedMoves} draws=${CursorDiagnostics.drawnMoves} status=${CursorRuntime.status.value}"
+        return "backend=${if (SamsungNativeCursor.available) "native" else "accessibility"} nativeActive=${SamsungNativeCursor.active} connected=${CursorDiagnostics.connected} requested=${CursorDiagnostics.requestedSources} mask=${CursorDiagnostics.appliedMask} reported=$reported raw=${CursorDiagnostics.receivedEvents} moves=${CursorDiagnostics.acceptedMoves} draws=${CursorDiagnostics.drawnMoves} status=${CursorRuntime.status.value}"
     }
     @Synchronized fun report(context: Context): String = buildString {
         appendLine("CustomCursor ${context.packageManager.getPackageInfo(context.packageName, 0).versionName} handoff trace")
