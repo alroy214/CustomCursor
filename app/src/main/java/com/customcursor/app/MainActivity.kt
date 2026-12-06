@@ -19,7 +19,8 @@ class MainActivity : ComponentActivity() {
                 com.customcursor.app.accessibility.CursorDiagnostics.appliedMask == android.view.InputDevice.SOURCE_MOUSE &&
                 now - lastBypassSignal >= 500L) {
                 lastBypassSignal = now
-                sendBroadcast(android.content.Intent("com.customcursor.app.NATIVE_MOUSE_BYPASS").setPackage(packageName))
+                sendBroadcast(android.content.Intent("com.customcursor.app.NATIVE_MOUSE_BYPASS")
+                    .putExtra("eventTime", event.eventTime).setPackage(packageName))
             }
         }
         return super.dispatchGenericMotionEvent(event)

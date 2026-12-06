@@ -29,7 +29,8 @@ internal object HandoffTrace {
     fun devices(context: Context, reason: String) {
         val manager = context.getSystemService(InputManager::class.java)
         val list = manager.inputDeviceIds.asSequence().mapNotNull { id -> manager.getInputDevice(id)?.let {
-            "id=$id name=${it.name} sources=0x${it.sources.toString(16)} virtual=${it.isVirtual} external=${it.isExternal}"
+            val external = if (Build.VERSION.SDK_INT >= 29) it.isExternal.toString() else "unknown"
+            "id=$id name=${it.name} sources=0x${it.sources.toString(16)} virtual=${it.isVirtual} external=$external"
         } }
         log("DEVICES $reason: ${list.joinToString(" | ")}")
     }
@@ -39,7 +40,7 @@ internal object HandoffTrace {
                 .getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                 .firstOrNull { it.resolveInfo.serviceInfo.packageName == context.packageName }?.motionEventSources
         }.getOrNull() else null
-        return "connected=${CursorDiagnostics.connected} requested=${CursorDiagnostics.requestedSources} mask=${CursorDiagnostics.appliedMask} reported=$reported raw=${CursorDiagnostics.receivedEvents} moves=${CursorDiagnostics.acceptedMoves} draws=${CursorDiagnostics.drawnMoves} status=${CursorRuntime.status.value}"
+        return "backend=${if (SamsungNativeCursor.available) "native" else "accessibility"} nativeActive=${SamsungNativeCursor.active} connected=${CursorDiagnostics.connected} requested=${CursorDiagnostics.requestedSources} mask=${CursorDiagnostics.appliedMask} reported=$reported raw=${CursorDiagnostics.receivedEvents} moves=${CursorDiagnostics.acceptedMoves} draws=${CursorDiagnostics.drawnMoves} status=${CursorRuntime.status.value}"
     }
     @Synchronized fun report(context: Context): String = buildString {
         appendLine("CustomCursor ${context.packageManager.getPackageInfo(context.packageName, 0).versionName} handoff trace")

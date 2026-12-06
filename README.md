@@ -1,41 +1,88 @@
 # Custom Cursor
 
-A no-root accessibility cursor overlay for Android 14 and newer. Shizuku is not used.
+Custom mouse shapes, colors, size, opacity and hotspots without root or Shizuku.
 
-## Use
+## Samsung native pointer mode
 
-1. Install the debug APK and enable Custom Cursor in Android accessibility settings.
-2. Open the app, choose the shape and colors, then tap **Set Now**.
-3. Move your mouse. **Stop cursor** restores ordinary mouse input.
+On Samsung firmware exposing the app-whitelisted native pointer API, CustomCursor
+changes the native default mouse icon. It does not capture mouse events or
+recreate clicks, drags or scrolling. Multi Control keeps receiving normal input.
+Accessibility permission is not needed for this mode.
 
-## What this mode does
+1. Install the APK, open CustomCursor, choose your appearance, and tap **Set Now**.
+2. Use the mouse normally across the tablet, DeX and PC.
+3. **Stop cursor** restores the system default. **Set Now** applies it again.
 
-The accessibility service requests mouse MotionEvents and draws a non-touchable overlay at their screen coordinates. Android consumes these mouse events, so the app recreates primary clicks and drags as accessibility touch gestures. Wheel movement becomes a swipe. Secondary click becomes a long press.
+The custom icon replaces the default arrow. Contextual text, link and resize
+pointers chosen explicitly by other apps can still appear normally.
 
-This is a compatibility mode, not native mouse input forwarding. Apps may respond differently to simulated touch than to mouse events. Keyboard shortcuts and middle/extra mouse buttons are not emulated. The original Android cursor can remain visible above the overlay. The app does not claim to replace or hide the system pointer.
+The native API was called successfully from an ordinary app UID on SM-X840,
+Android 17 API 37. The user verified that the magenta native test cursor was
+visible outside CustomCursor and crossed to the PC and back without rebooting.
+See [the investigation](docs/SAMSUNG_MULTICONTROL.md) for the integration checks.
+Other Samsung firmware versions require their own compatibility verification.
 
-If a touch gesture is interrupted, cursor capture pauses and ordinary mouse input is restored. Tap **Set Now** to resume.
+## Accessibility compatibility mode
 
-## Build and verification
+Devices without the Samsung native API retain the Android 14+ accessibility
+backend. It consumes mouse MotionEvents and draws an overlay. Clicks and drags
+are recreated as touch gestures; wheel movement becomes a swipe, and secondary
+click becomes a long press. This mode has different input behavior and does not
+solve Samsung Multi Control filter replacement.
 
-The project uses Java 17, Android SDK 35 and Gradle 8.7. Build with `./gradlew assembleDebug`. The debug APK is `app/build/outputs/apk/debug/app-debug.apk`.
+## Signing and builds
 
-`AccessibilityStatusTest` checks enabled-service detection and status refresh. `MouseTrackingTest` checks visible overlay pixels, click, drag, wheel, long-press mapping and restoration of ordinary input using a hardware-emulated mouse. The mouse test needs the emulator-side event driver in `scripts/run_mouse_test.py`; it does not treat direct service callback invocation as proof of hardware event delivery.
+Use Java 17, Android SDK 35 and Gradle 8.7. The APK is
+`app/build/outputs/apk/debug/app-debug.apk`.
 
-Samsung One UI compatibility still requires verification on a Samsung device.
+CI requires `CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64`, explicitly selects that private
+keystore in Gradle, and verifies the resulting APK against
+`signing-certificate.sha256`. No private key is committed or uploaded as an
+artifact. Set `CUSTOMCURSOR_KEYSTORE_FILE` for local builds with the same key.
 
-## USB mouse diagnostics
+The emulator workflow tests real hardware-emulated mouse input on API 35 and 37.
+Samsung native behavior is verified separately on the physical tablet.
+Diagnostics and the handoff trace remain available; nothing is sent automatically.
 
-Version 1.1.1-diagnostics adds **Check USB mouse**. This temporarily pauses capture so the app can record the input source received by an ordinary foreground view. **Show test cursor** draws the saved cursor at screen center for three seconds independently of mouse input. The user can indicate whether it was visible and copy a report containing Android/device details, input device sources, system-acknowledged accessibility sources and separate event counts. Nothing is sent automatically.
+## Optional automatic display sizing
 
-This diagnostic update investigates the Samsung USB case where settings are saved and the service reports ready but no custom cursor appears. It does not claim to fix that device-specific failure.
+The Samsung native setter supplies one bitmap globally. The tablet and DeX can
+have different densities, so automatic sizing needs to know which display holds
+the real mouse pointer. A one-time computer setup can grant read-only diagnostic
+access:
 
+```sh
+adb shell pm grant com.customcursor.app android.permission.DUMP
+```
 
-## Multi-display preview (1.1.3)
+After granting it, open the app and apply the pointer. The grant persists across
+ordinary updates and reboots. It can be revoked with `pm revoke` using the same
+package and permission. Root and Shizuku are not involved.
 
-Routes overlays and synthesized gestures to the display identified by each mouse event. If display attribution or overlay creation fails, capture is disabled instead of falling back to the tablet. An idle cursor is hidden after three seconds; this is not exact native stylus switching. The original system cursor remains visible. This preview needs physical Samsung DeX validation; the display resolver test is not an end-to-end multi-display test.
+The app reads the input service's visible mouse-controller display ID through
+Android's public `Debug.dumpService` API. It does not capture, inject or reposition
+input, and it does not save or transmit raw diagnostic output. Unknown, hidden or
+ambiguous pointer state retains the previous size. The system continues to draw
+and move the cursor at its native rate; the app only updates the image when the
+active display or its density changes. This diagnostic format is firmware
+specific and has been checked on the SM-X840 Android 17 firmware.
 
+### Smart Transition and external screen size
 
-## Capture rearm and hotspot preview (1.1.4)
+External screen size is adjustable from 1.0x to 2.0x in 0.1 increments, separately
+from tablet size. The image, border and click hotspot are scaled together.
+Smart Transition automatically prepares and caches native icons for every
+connected display using its density and configured size. Configuration or
+display changes rebuild the cache; normal crossings reuse existing PointerIcon
+instances without rendering. Identical pixels and hotspots share an icon and
+skip the native setter. No density or bitmap settings are required.
 
-Avoids redundant AccessibilityServiceInfo updates from appearance changes and duplicate configuration notifications. Capture is released on stop and rearmed after a short delay; explicit Set Now can retry a registered but inactive source. This is an experimental mitigation for One UI's stop/start issue, not a verified fix. The original input path is still intercepting mouse events, so Samsung Multi Control handoff is not fixed. Cursor shapes use explicit hotspots: centered for circle/diamond/star, tip for arrow/hand, center for crosshair. No new input source or permission is requested.
+Native icon-change notifications wake the display reader immediately; timed
+polling is a fallback. Normal crossings apply immediately. Reversals within
+40 ms of the previous selection wait only for that short dwell to expire,
+coalescing boundary jitter without delaying ordinary movement.
+
+A brief old-size frame can still appear while crossing the exact boundary when
+the two displays use different bitmap sizes. Samsung's accessible setter stores
+one global custom image, so this is not claimed to be fully seamless. Independent
+screen sizing remains available; Smart Transition requires no manual tradeoff.

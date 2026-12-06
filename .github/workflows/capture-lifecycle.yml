@@ -37,11 +37,15 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Install permanent APK signing key
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.CUSTOMCURSOR_DEBUG_KEYSTORE_BASE64 }}
+        run: bash scripts/install-signing-key.sh
       - name: Compile baseline and instrumentation
         run: |
           chmod +x gradlew
           rm -f local.properties
-          ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+          ./gradlew clean assembleDebug assembleDebugAndroidTest --no-daemon
           python3 -m venv .test-venv
           .test-venv/bin/pip install grpcio grpcio-tools
       - uses: reactivecircus/android-emulator-runner@v2
@@ -53,7 +57,9 @@ jobs:
           profile: pixel_6
           emulator-options: -grpc 8554 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -feature VirtioMouse -grpc-use-token
           script: |
+            adb shell am force-stop com.google.android.apps.nexuslauncher
             bash -c 'set -o pipefail; .test-venv/bin/python scripts/run_mouse_test.py --lifecycle 2>&1 | tee lifecycle-test.log; result=$?; adb logcat -d -s CaptureLifecycle:I > lifecycle-device.log; adb logcat -d > lifecycle-logcat.log; exit $result'
+            bash -c 'set -o pipefail; adb shell am instrument -w -r -e class com.customcursor.app.SamsungNativeCursorTest#allShapesHaveVisiblePixelsAndValidNativeHotspots com.customcursor.app.test/androidx.test.runner.AndroidJUnitRunner | tee native-rendering.log; grep -q "OK (1 test)" native-rendering.log'
       - name: Upload lifecycle test evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -63,5 +69,6 @@ jobs:
             lifecycle-test.log
             lifecycle-device.log
             lifecycle-logcat.log
+            native-rendering.log
             lifecycle-debug/
           if-no-files-found: warn
