@@ -52,7 +52,8 @@ class CursorOverlayService : Service() {
                     borderColorArgb = p[intPreferencesKey("border_color")] ?: defaults.borderColorArgb,
                     borderThicknessDp = p[floatPreferencesKey("border_thickness")] ?: defaults.borderThicknessDp,
                     opacity = p[floatPreferencesKey("opacity")] ?: defaults.opacity,
-                    isEnabled = true)
+                    isEnabled = true,
+                    externalScale = p[floatPreferencesKey("external_scale")] ?: 1f)
                 SamsungNativeCursor.apply(this@CursorOverlayService, config).fold(
                     onSuccess = { CursorRuntime.update("Native pointer configured - normal mouse controls preserved") },
                     onFailure = { CursorRuntime.update("Could not apply native pointer: ${it.cause?.message ?: it.message}") })

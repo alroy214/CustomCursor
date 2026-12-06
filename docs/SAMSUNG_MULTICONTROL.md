@@ -89,3 +89,22 @@ unknown and ambiguous controller states do not guess a new display. Polling does
 not drive cursor movement or clicks. The old hover-based selection is absent.
 The app also resumes saved native configuration when reopened after its service
 has stopped.
+
+## Remaining boundary limitation
+
+The user confirmed that sizing and handoff work, but a fast crossing can still
+show a short size-change flicker when the pointer spans both screens. The native
+icon listener measured about 8-27 ms between selection of the new display image
+and the actual icon update. Immediate notifications reduce waiting but do not
+provide an atomic per-display custom-image cache through the accessible Samsung
+setter. The app must not claim to eliminate this entirely.
+
+The requested external-screen multiplier is 1.0x-2.0x in 0.1 increments. Tablet
+size stays unchanged. Identical effective pixel scales reuse the same image and
+hotspot without an icon swap. Current 320/160 dpi displays match at 2.0x external
+magnification. Unknown states and PC handoff keep the last valid size.
+
+The API 35 emulator preflight failure in run 47597179964 was a Nexus Launcher ANR
+covering the application's input window, before capture began. The CI setup now
+stops that launcher before instrumentation. Capture and rendering assertions are
+unchanged; both API 37 variants passed that run.

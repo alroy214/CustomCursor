@@ -8,7 +8,8 @@ data class CursorConfig(
     val borderColorArgb: Int = Color(0xFF1A1A2E).toArgb(),
     val borderThicknessDp: Float = 2f,
     val opacity: Float = 1f,
-    val isEnabled: Boolean = false
+    val isEnabled: Boolean = false,
+    val externalScale: Float = 1f
 )
 /** Hotspot in units of cursor size, relative to each shape's drawing origin. */
 enum class CursorShape(val label: String, val hotspotX: Float, val hotspotY: Float) {

@@ -66,3 +66,18 @@ ambiguous pointer state retains the previous size. The system continues to draw
 and move the cursor at its native rate; the app only updates the image when the
 active display or its density changes. This diagnostic format is firmware
 specific and has been checked on the SM-X840 Android 17 firmware.
+
+### External magnification and boundary behavior
+
+External screen size is adjustable from 1.0x to 2.0x in 0.1 increments, separately
+from tablet size. The image, border and click hotspot are scaled together.
+Native icon-change notifications wake the display reader immediately; timed
+polling is a fallback. A native callback trace on this tablet showed the new
+bitmap about 8-27 ms after the app selected the new display.
+
+A brief old-size frame can still appear while crossing the exact boundary when
+the two displays use different bitmap sizes. Samsung's accessible setter stores
+one global custom image, so this is not claimed to be fully seamless. Equal pixel
+sizes reuse the image without changing the native icon. For this tablet's 320 dpi
+and current DeX's 160 dpi, an external multiplier of 2.0x produces matching pixel
+images and hotspots, at the cost of a larger apparent cursor on DeX.

@@ -24,6 +24,7 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
     private val KEY_BORDER_THICK = floatPreferencesKey("border_thickness")
     private val KEY_OPACITY      = floatPreferencesKey("opacity")
     private val KEY_ENABLED      = booleanPreferencesKey("enabled")
+    private val KEY_EXTERNAL_SCALE = floatPreferencesKey("external_scale")
     init { viewModelScope.launch { loadConfig() } }
     private suspend fun loadConfig() {
         val p = dataStore.data.first()
@@ -32,7 +33,7 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
             sizeDp=p[KEY_SIZE]?:32f, fillColorArgb=p[KEY_FILL_COLOR]?:it.fillColorArgb,
             borderColorArgb=p[KEY_BORDER_COLOR]?:it.borderColorArgb,
             borderThicknessDp=p[KEY_BORDER_THICK]?:2f, opacity=p[KEY_OPACITY]?:1f,
-            isEnabled=p[KEY_ENABLED]?:false
+            isEnabled=p[KEY_ENABLED]?:false, externalScale=p[KEY_EXTERNAL_SCALE]?:1f
         ) }
         if (com.customcursor.app.accessibility.SamsungNativeCursor.available && _config.value.isEnabled) {
             val context = getApplication<Application>()
@@ -45,6 +46,7 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
     fun updateBorderColor(c: Int)      = _config.update { it.copy(borderColorArgb=c) }
     fun updateBorderThickness(d: Float)= _config.update { it.copy(borderThicknessDp=d) }
     fun updateOpacity(o: Float)        = _config.update { it.copy(opacity=o) }
+    fun updateExternalScale(scale: Float) = _config.update { it.copy(externalScale=scale.coerceIn(1f, 2f)) }
     fun stopCursor() {
         viewModelScope.launch {
             dataStore.edit { it[KEY_ENABLED] = false }
@@ -64,6 +66,7 @@ class CursorViewModel(application: Application) : AndroidViewModel(application) 
                 p[KEY_SHAPE]=cfg.shape.name; p[KEY_SIZE]=cfg.sizeDp
                 p[KEY_FILL_COLOR]=cfg.fillColorArgb; p[KEY_BORDER_COLOR]=cfg.borderColorArgb
                 p[KEY_BORDER_THICK]=cfg.borderThicknessDp; p[KEY_OPACITY]=cfg.opacity; p[KEY_ENABLED]=true
+                p[KEY_EXTERNAL_SCALE]=cfg.externalScale
             }
             _config.update { it.copy(isEnabled=true) }
             val ctx = getApplication<Application>()
