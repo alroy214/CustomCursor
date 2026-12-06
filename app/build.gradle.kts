@@ -10,8 +10,8 @@ android {
         applicationId = "com.customcursor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.2.3-smart-transition"
+        versionCode = 17
+        versionName = "1.2.4-capture-ordering"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

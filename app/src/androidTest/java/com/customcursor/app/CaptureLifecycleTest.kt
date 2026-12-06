@@ -118,10 +118,21 @@ class CaptureLifecycleTest {
                 waitFor("Cycle $cycle: source released") { CursorRuntime.status.value.startsWith("Ready") && CursorDiagnostics.requestedSources == 0 }
                 val nativeBefore = probe.hovers
                 val serviceBefore = CursorDiagnostics.receivedEvents
+                if (cycle == 5) {
+                    // Reproduce the API 37 Play Store regression: an old Apply
+                    // broadcast reaches the service after Stop was committed.
+                    context.sendBroadcast(android.content.Intent("com.customcursor.app.ACTION_UPDATE_CONFIG")
+                        .setPackage(context.packageName))
+                    instrumentation.waitForIdleSync()
+                    Log.i("CaptureLifecycle", "Cycle 5 injected obsolete Apply broadcast after release")
+                }
                 phase("RELEASE_$cycle")
                 waitFor("Cycle $cycle: native mouse movement restored") { probe.hovers > nativeBefore }
                 Thread.sleep(600)
                 assertEquals("Cycle $cycle: stopped service should receive no mouse events", serviceBefore, CursorDiagnostics.receivedEvents)
+                assertEquals("Cycle $cycle: delayed Apply must not rearm after Stop", 0, CursorDiagnostics.requestedSources)
+                assertTrue("Cycle $cycle: still released; " + snapshot(), CursorRuntime.status.value.startsWith("Ready"))
+                assertTrue("Cycle $cycle: mouse mask remains released", CursorDiagnostics.appliedMask != InputDevice.SOURCE_MOUSE)
                 Log.i("CaptureLifecycle", "Cycle $cycle RELEASE passed: native=${probe.hovers} lastNative=${probe.last}; " + snapshot())
             }
             // The actual Samsung filter replacement cannot be reproduced by AOSP.
