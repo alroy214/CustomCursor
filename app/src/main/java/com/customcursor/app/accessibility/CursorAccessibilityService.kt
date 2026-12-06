@@ -246,6 +246,7 @@ class CursorAccessibilityService : AccessibilityService() {
                 }
                 CursorDiagnostics.ACTION_END -> { diagnosticMode = false; overlayTest?.cancel(); updateTracking(); return }
                 CursorDiagnostics.ACTION_TEST_OVERLAY -> {
+                    if (Build.VERSION.SDK_INT < 30) return
                     overlayTest?.cancel()
                     overlayTest = scope.launch {
                         val bounds = wm.currentWindowMetrics.bounds
